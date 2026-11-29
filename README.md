@@ -14,5 +14,9 @@ pip install firestarter-ui
 firestarter-ui
 ```
 
-For development: `pip install -e . pytest ruff && pytest`.
+For development: `pip install -e .[test] && pytest`.
 Headless Qt tests need `QT_QPA_PLATFORM=offscreen`.
+
+Report problems in the project tracker,
+[henols/firestarter](https://github.com/henols/firestarter/issues). Documentation is on the
+[wiki](https://github.com/henols/firestarter/wiki).
