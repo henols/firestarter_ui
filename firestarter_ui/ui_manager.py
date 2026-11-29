@@ -26,6 +26,8 @@ from firestarter_ui import __version__ as ui_version
 
 from firestarter_ui.firestarter_operations import FirestarterOperations
 from firestarter_ui.operation_panels import OPERATION_PANELS
+from firestarter_ui.eprom_info_data import get_eprom_info
+from firestarter_ui.eprom_info_dialog import EpromInfoDialog
 
 # Import Firestarter components for direct use in UI
 from firestarter.database import EpromDatabase
@@ -518,7 +520,7 @@ class FirestarterApp(tk.Tk):
         eprom_menu.add_command(
             label="Search...", command=self._open_eprom_search_dialog
         )
-        eprom_menu.add_command(label="Info...", state=tk.DISABLED)  # FR-001.A
+        eprom_menu.add_command(label="Info...", command=self._open_eprom_info_dialog)
         menubar.add_cascade(label="Eproms", menu=eprom_menu)
 
         # Operations Menu
@@ -840,6 +842,22 @@ class FirestarterApp(tk.Tk):
         if dialog.result:
             self.selected_eprom_type.set(dialog.result)
             self._on_eprom_selected()  # Trigger updates based on new selection
+
+    def _open_eprom_info_dialog(self):
+        name = self.selected_eprom_type.get()
+        if not name or name == "None":
+            messagebox.showinfo("EPROM Info", "Select an EPROM first.")
+            return
+        try:
+            info = get_eprom_info(self.db, name)
+        except Exception as e:
+            logging.exception("Failed to build EPROM info")
+            messagebox.showerror("EPROM Info", f"Could not load info for {name}: {e}")
+            return
+        if not info:
+            messagebox.showinfo("EPROM Info", f"EPROM '{name}' not found in database.")
+            return
+        EpromInfoDialog(self, name, info)
 
     def _on_detect_devices(self):
         self._log_to_console("Detecting programmer devices...")
