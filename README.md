@@ -1,45 +1,18 @@
-<p align="left"><img src="https://raw.githubusercontent.com/henols/firestarter_app/refs/heads/main/images/firestarter_logo.png" alt="Firestarter EPROM Programmer" width="200"></p>
-
----
 # Firestarter UI
 
-[![PyPI version](https://badge.fury.io/py/firestarter-ui.svg)](https://badge.fury.io/py/firestarter-ui)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+Desktop UI for the [Firestarter](https://github.com/henols/firestarter) EPROM programmer.
 
-[![ko-fi](https://raw.githubusercontent.com/henols/firestarter_app/refs/heads/main/images/ko-fi.png)](https://ko-fi.com/E1E21I2WWW)
+- Searchable list of all supported chips, with type and pin-count filters (`Ctrl+K`)
+- Hex viewer with go-to, find, and compare-with-file
+- Log window with level filter
+- Read, write, verify, blank check, chip ID, erase and hardware info
 
-----
-A simple, cross-platform, graphical user interface for the [Firestarter EPROM programmer library](https://github.com/henols/firestarter).
-
-This UI provides an easy-to-use interface for interacting with Firestarter and the RURP shield.
-
-For more information, see the [Firestarter README](https://github.com/henols/firestarter_app/blob/main/README.md).
-
-## Features
-
-*   Intuitive graphical user interface.
-*   Connects to firestarter programmer and RURP shield.
-*   Exposes most of the cli feateures of Firestarter.
-*   Cross-platform: works on Linux, macOS, and Windows.
-
-
-## Installation
-
-You can install Firestarter UI from PyPI using `pip`:
+Every hardware action runs the `firestarter` CLI, so the UI keeps the CLI's safety checks.
 
 ```bash
 pip install firestarter-ui
-```
-
-## Usage
-
-Once installed, you can launch the user interface by running the following command in your terminal:
-
-```bash
 firestarter-ui
 ```
 
-
-## License
-
-This project is licensed under the MIT License.
+For development: `pip install -e . pytest ruff && pytest`.
+Headless Qt tests need `QT_QPA_PLATFORM=offscreen`.

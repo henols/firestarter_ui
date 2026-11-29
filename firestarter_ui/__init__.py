@@ -1,2 +1,1 @@
-# Init file for the firestarter_ui package
-__version__ = "0.1.17"
+"""Firestarter desktop UI (PySide6 / Qt 6). Install with ``pip install firestarter-ui``."""
