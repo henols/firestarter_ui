@@ -37,3 +37,34 @@ def test_hexview_compare_and_find(app):
 
 def test_classify_levels():
     assert classify("ERROR: boom") == "error"
+    assert classify("Not blank, at 0x000010, v: 0x00") == "error"
+    assert classify("Blank check for W27C512 failed.") == "error"
+    assert classify("Blank checking EPROM W27C512") == "info"
+    assert classify("Look at the token") == "info"
+    assert classify("Blank check for W27C512 successful (1.20s).") == "ok"
+    assert classify("Chip OK") == "ok"
+
+
+def test_runner_failed_start_releases_busy(app, monkeypatch):
+    from PySide6.QtCore import QDeadlineTimer, QEventLoop
+
+    from firestarter_ui import runner as runner_mod
+
+    monkeypatch.setattr(runner_mod.sys, "executable", "/nonexistent/python")
+    r = runner_mod.Runner()
+    done = []
+    r.finished.connect(lambda code, crashed: done.append((code, crashed)))
+    assert r.run(["hw"])
+    deadline = QDeadlineTimer(5000)
+    while not done and not deadline.hasExpired():
+        app.processEvents(QEventLoop.AllEvents, 50)
+    assert done == [(-1, True)]
+    assert not r.busy()
+
+
+def test_main_window_builds(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    assert win.windowTitle()
+    win.close()

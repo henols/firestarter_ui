@@ -7,6 +7,8 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
 - The chip list comes from `firestarter.database.EpromDatabase`.
 - CI runs `ruff check`, `ruff format --check` and `pytest` on Python 3.11. Branch from `main`.
 - This repository has no publish workflow. Add one only when the operator asks.
+- Issues and documentation live only in the meta repository `henols/firestarter` (tracker and
+  wiki). This repository has issues and the wiki turned off.
 
 ## Version line
 

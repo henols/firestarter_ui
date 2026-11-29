@@ -19,13 +19,18 @@ def clean(text: str) -> str:
     return _ANSI.sub("", text)
 
 
+_ERROR = re.compile(r"error|fail|refus|mismatch|abort|not blank")
+_WARN = re.compile(r"warn|caution")
+_OK = re.compile(r"success|verified|complete|\bok\b")
+
+
 def classify(line: str) -> str:
     low = line.lower()
-    if any(w in low for w in ("error", "failed", "refused", "mismatch", "abort")):
+    if _ERROR.search(low):
         return "error"
-    if any(w in low for w in ("warn", "caution")):
+    if _WARN.search(low):
         return "warn"
-    if any(w in low for w in ("success", "verified", "complete", "ok", "blank")):
+    if _OK.search(low):
         return "ok"
     return "info"
 
@@ -61,6 +66,7 @@ class Runner(QObject):
         proc.setProcessChannelMode(QProcess.MergedChannels)
         proc.readyReadStandardOutput.connect(self._read)
         proc.finished.connect(self._done)
+        proc.errorOccurred.connect(self._error)
         self._proc, self._buf, self._cancelled = proc, "", False
         self.started.emit(["firestarter", *full[2:]])
         proc.start(sys.executable, full)
@@ -91,6 +97,15 @@ class Runner(QObject):
             if "|" in text:  # a progress bar redraw: don't flood the log
                 return
         self.line.emit(text)
+
+    def _error(self, error) -> None:
+        # A process that fails to start never emits finished(), so release it here.
+        if error != QProcess.FailedToStart or self._proc is None:
+            return
+        self.line.emit(f"Could not start the firestarter CLI: {self._proc.errorString()}")
+        proc, self._proc = self._proc, None
+        proc.deleteLater()
+        self.finished.emit(-1, True)
 
     def _done(self, code: int, status) -> None:
         self._read()
