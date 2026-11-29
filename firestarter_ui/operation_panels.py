@@ -283,11 +283,11 @@ class EraseOperationPanel(BaseOperationPanel):
     def execute_operation(self, eprom_name: str, eprom_data: dict) -> bool:
         params = self.get_parameters()    
         force = params.get("force", False)
-        perform_blank_check = params.get("blank_check", False)
+        blank_check = params.get("blank_check", False)
         self.app.firestarter_ops.erase_eprom(
             eprom_name,
             eprom_data,
-            perform_blank_check=perform_blank_check,
+            blank_check=blank_check,
             force=force,
         )
 
