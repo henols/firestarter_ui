@@ -1,4 +1,5 @@
 # UI CI: ruff and the headless Qt tests. Nothing in this workflow publishes.
+# release.yml calls it as the gate before a release.
 name: UI CI
 on:
   push:
@@ -8,10 +9,13 @@ on:
   pull_request:
     paths-ignore: ['**.md', '.gitignore']
   workflow_dispatch:
+  workflow_call:
 
+# main and tags are excluded from cancellation: a cancelled gate reads as a
+# failed gate.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
 
 jobs:
   ci:

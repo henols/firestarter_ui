@@ -1,0 +1,175 @@
+name: Release
+# A release happens ONLY when a version tag is pushed. A push to a branch never
+# publishes.
+#
+#   3.3.0b1, 3.3.0rc1  -> GitHub pre-release + PyPI pre-release
+#   3.3.0              -> GitHub release + PyPI release; marked Latest when it
+#                         is the highest stable version
+#
+# The tag IS the version: setuptools-scm reads it at build time, so no file in
+# the repository holds the version and no bot commits a bump. To release:
+#
+#   git tag 3.3.0b1 <commit-on-main> && git push origin 3.3.0b1
+#
+# The UI shares the X.Y line with the CLI. The tag's X.Y must be the line that
+# the `firestarter` pin in pyproject.toml requires, or the check job stops.
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+*']
+
+# Never cancel a release half way. The group name must differ from ci.yml's
+# `${{ github.workflow }}-${{ github.ref }}`: ci.yml runs inside this workflow,
+# and a called workflow that shares its caller's group deadlocks.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      latest: ${{ steps.tag.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+((b|rc)[0-9]+)?$ ]]; then
+            echo "::error::tag '$TAG' is not X.Y.Z, X.Y.ZbN or X.Y.ZrcN"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag '$TAG' points at a commit that is not on main"
+            exit 1
+          fi
+          # The UI shares the X.Y line with the CLI that it needs. Read the
+          # line from the lower bound of the `firestarter` pin. A pin that
+          # cannot be read stops the release.
+          LINE=$(python3 - <<'EOF'
+          import re
+          import tomllib
+
+          with open("pyproject.toml", "rb") as f:
+              deps = tomllib.load(f)["project"]["dependencies"]
+          for dep in deps:
+              m = re.fullmatch(r"firestarter\s*>=\s*(\d+)\.(\d+)\.\d+\s*,.*", dep)
+              if m:
+                  print(f"{m.group(1)}.{m.group(2)}")
+          EOF
+          )
+          if ! [[ "$LINE" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::cannot read the firestarter>=X.Y.Z pin from pyproject.toml"
+            exit 1
+          fi
+          IFS=. read -r V_MAJOR V_MINOR _ <<<"$TAG"
+          if [ "$V_MAJOR.$V_MINOR" != "$LINE" ]; then
+            echo "::error::tag '$TAG' is not on the $LINE line that the firestarter pin requires"
+            exit 1
+          fi
+          PRERELEASE=false
+          if [[ "$TAG" =~ (b|rc)[0-9]+$ ]]; then
+            PRERELEASE=true
+          fi
+          # Only the highest stable version is Latest.
+          LATEST=false
+          if [ "$PRERELEASE" = false ]; then
+            HIGHEST=$(git tag --list | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+            if [ "$HIGHEST" = "$TAG" ]; then
+              LATEST=true
+            fi
+          fi
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG (pre-release: $PRERELEASE, latest: $LATEST)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [check, ci]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # actions/checkout fetches the pushed tag as a lightweight tag. If an
+      # annotated release tag is on the same commit, git describe picks that
+      # older tag, and the build carries the wrong version. Fetch the real tags.
+      - name: Fetch the annotated tags
+        run: git fetch --force --tags origin
+
+      - name: Build the sdist and the wheel
+        run: python3 -m pip install --upgrade build && python3 -m build
+
+      - name: Check that the build carries the tag's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls dist/
+          test -f "dist/firestarter_ui-$TAG.tar.gz"
+          test -f "dist/firestarter_ui-$TAG-py3-none-any.whl"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  github:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: dist/*
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.check.outputs.latest }}
+          generate_release_notes: true
+
+  # Uploads the same files that the GitHub release carries.
+  # Trusted publishing: PyPI accepts an OIDC token from this workflow in the
+  # `pypi` environment, so the repository holds no PyPI secret. The environment
+  # admits only refs that match `*.*.*`, and only the owner can create those
+  # tags, so a branch push or a write collaborator cannot publish.
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/firestarter-ui
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # A re-run of a failed job must not fail on files already uploaded.
+          skip-existing: true
