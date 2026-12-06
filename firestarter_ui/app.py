@@ -202,6 +202,8 @@ class MainWindow(QMainWindow):
         v.addAction(act("Find bytes…", self.find_bytes, "Ctrl+F"))
         v.addAction(act("Toggle dark / light", self.toggle_theme))
         t = self.menuBar().addMenu("&Tools")
+        self.info_act = act("Chip info…", self.show_chip_info, "Ctrl+I")
+        t.addAction(self.info_act)
         t.addAction(act("Compare with file…", self.compare_file))
         t.addAction(act("Clear comparison", lambda: self.hex.set_compare(None)))
 
@@ -278,6 +280,9 @@ class MainWindow(QMainWindow):
             b.clicked.connect(getattr(self, f"do_{key}"))
             self.btns[key] = b
             acts.addWidget(b)
+        self.info_btn = QPushButton("Chip info")
+        self.info_btn.clicked.connect(self.show_chip_info)
+        acts.addWidget(self.info_btn)
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self.runner.cancel)
         self.cancel_btn.hide()
@@ -384,6 +389,17 @@ class MainWindow(QMainWindow):
         self.card.show_chip(chip)
         self._set_enabled()
 
+    def show_chip_info(self) -> None:
+        from firestarter.database import EpromDatabase
+
+        from firestarter_ui.eprom_info_dialog import show_eprom_info
+
+        chip = self.current_chip()
+        if chip is None:
+            return
+        if show_eprom_info(EpromDatabase(), chip.cli_name, self) is None:
+            QMessageBox.warning(self, "Chip info", f"No data for {chip.cli_name}.")
+
     def _set_enabled(self) -> None:
         busy = self.runner.busy()
         have_chip = self.current_chip() is not None if hasattr(self, "model") else False
@@ -393,6 +409,8 @@ class MainWindow(QMainWindow):
                 and not busy
                 and (key in ("read", "id", "blank", "erase") or bool(self.hex.data()))
             )
+        self.info_btn.setEnabled(have_chip)
+        self.info_act.setEnabled(have_chip)
         self.cancel_btn.setVisible(busy)
         self.save_act.setEnabled(bool(self.hex.data()))
 
