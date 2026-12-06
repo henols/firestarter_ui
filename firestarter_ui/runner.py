@@ -80,7 +80,7 @@ class Runner(QObject):
     def _read(self) -> None:
         if self._proc is None:
             return
-        self._buf += bytes(self._proc.readAllStandardOutput()).decode(errors="replace")
+        self._buf += self._proc.readAllStandardOutput().data().decode(errors="replace")
         # tqdm redraws with \r; treat both as line ends
         parts = re.split(r"[\r\n]", self._buf)
         self._buf = parts.pop()

@@ -5,7 +5,8 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
 - Run all hardware operations through the CLI (`runner.py`). Do not call the serial code directly,
   or the UI loses the CLI safety refusals.
 - The chip list comes from `firestarter.database.EpromDatabase`.
-- CI runs `ruff check`, `ruff format --check` and `pytest` on Python 3.11. Branch from `main`.
+- CI runs `ruff check`, `ruff format --check` and `mypy` on Python 3.11, `pytest` on Python
+  3.11 to 3.13, and a build with `twine check --strict`. Branch from `main`.
 - A version-tag push PUBLISHES: `release.yml` runs CI, then makes a GitHub release and uploads
   to PyPI (`firestarter-ui`, trusted publishing, environment `pypi`). A PyPI version can never be
   reused. Push a version tag only when the operator asks for a release. `publish.yml` is the

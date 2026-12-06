@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Check the release tag
         env:
@@ -43,7 +45,7 @@ jobs:
           fi
 
       - name: Build the sdist and the wheel
-        run: python3 -m pip install --upgrade build && python3 -m build
+        run: python3 -m pip install --upgrade build twine && python3 -m build
 
       - name: Check that the build carries the tag's version
         env:
@@ -52,6 +54,7 @@ jobs:
           set -euo pipefail
           test -f "dist/firestarter_ui-$TAG.tar.gz"
           test -f "dist/firestarter_ui-$TAG-py3-none-any.whl"
+          twine check --strict dist/*
 
       - uses: actions/upload-artifact@v4
         with:

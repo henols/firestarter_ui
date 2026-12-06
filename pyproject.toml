@@ -15,7 +15,7 @@ requires-python = ">=3.11"
 dependencies = ["firestarter>=3.3.0,<3.4", "PySide6-Essentials>=6.6", "pyserial"]
 
 [project.optional-dependencies]
-test = ["pytest", "ruff"]
+test = ["pytest", "ruff", "mypy"]
 
 [project.scripts]
 firestarter-ui = "firestarter_ui.app:main"
@@ -31,3 +31,10 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+# PySide6 short enum names (Qt.Vertical, QMessageBox.Yes), Optional widget attributes set in
+# setup methods, and Qt override signatures produce these codes in bulk. They are not checked yet.
+disable_error_code = ["attr-defined", "has-type", "union-attr", "override"]
