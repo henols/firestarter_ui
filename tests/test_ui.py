@@ -68,3 +68,25 @@ def test_main_window_builds(app):
     win = MainWindow()
     assert win.windowTitle()
     win.close()
+
+
+def test_main_window_chip_info(app, monkeypatch):
+    from firestarter_ui import eprom_info_dialog
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    win.search.setText("W27C512")
+    win._filter()
+    assert win.current_chip() is not None
+    assert win.info_btn.isEnabled()
+    assert win.info_act.isEnabled()
+    shown = []
+    monkeypatch.setattr(
+        eprom_info_dialog,
+        "show_eprom_info",
+        lambda db, name, parent: shown.append(name) or object(),
+    )
+    win.show_chip_info()
+    assert shown == [win.current_chip().cli_name]
+    win.close()

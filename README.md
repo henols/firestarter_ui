@@ -4,6 +4,7 @@ Desktop UI for the [Firestarter](https://github.com/henols/firestarter) EPROM pr
 
 - Searchable list of all supported chips, with type and pin-count filters (`Ctrl+K`)
 - Hex viewer with go-to, find, and compare-with-file
+- Chip info dialog (Tools → Chip info…, Ctrl+I) with drawn package pinout and RURP jumper settings
 - Log window with level filter
 - Read, write, verify, blank check, chip ID, erase and hardware info
 
