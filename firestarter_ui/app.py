@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from html import escape
 
 from PySide6.QtCore import QSettings, Qt, QTimer
@@ -170,7 +171,7 @@ class MainWindow(QMainWindow):
         self.runner.progress.connect(lambda v: self.progress.setValue(v))
         self.runner.started.connect(lambda a: self.log.add("$ " + " ".join(a), "info"))
         self.runner.finished.connect(self._on_finished)
-        self._after: callable | None = None
+        self._after: Callable[[], None] | None = None
         self._tmpdir = tempfile.TemporaryDirectory(prefix="firestarter-gui-")
         self._file: str | None = None
 
@@ -526,7 +527,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Open binary",
-            self.settings.value("dir", ""),
+            str(self.settings.value("dir", "")),
             "Binary (*.bin *.rom *.eprom *.img);;All files (*)",
         )
         if path:
@@ -536,7 +537,7 @@ class MainWindow(QMainWindow):
 
     def save_file(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save binary", self.settings.value("dir", "") + "/dump.bin"
+            self, "Save binary", str(self.settings.value("dir", "")) + "/dump.bin"
         )
         if path:
             with open(path, "wb") as fh:
@@ -597,7 +598,7 @@ class MainWindow(QMainWindow):
     def toggle_theme(self) -> None:
         name = "light" if self.settings.value("theme", "dark") == "dark" else "dark"
         self.settings.setValue("theme", name)
-        theme.apply(QApplication.instance(), name)
+        theme.apply(QApplication.instance(), name)  # type: ignore[arg-type]
 
     def closeEvent(self, e) -> None:  # noqa: N802
         self.runner.cancel()
@@ -608,7 +609,7 @@ class MainWindow(QMainWindow):
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Firestarter")
-    theme.apply(app, QSettings("firestarter", "firestarter-gui").value("theme", "dark"))
+    theme.apply(app, str(QSettings("firestarter", "firestarter-gui").value("theme", "dark")))
     win = MainWindow()
     win.show()
     return app.exec()

@@ -1,4 +1,5 @@
-# UI CI: ruff and the headless Qt tests. Nothing in this workflow publishes.
+# UI CI: lint, type-check, headless Qt tests on a Python matrix, and a checked
+# build. Nothing in this workflow publishes.
 # release.yml calls it as the gate before a release.
 name: UI CI
 on:
@@ -18,10 +19,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
 
 jobs:
-  ci:
+  lint:
     runs-on: ubuntu-latest
     steps:
-      # fetch-depth: 0 so setuptools-scm finds the tags.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -30,9 +30,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: Install the Qt system libraries
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install package + test deps
         run: pip install -e .[test]
@@ -43,7 +42,66 @@ jobs:
       - name: ruff format check
         run: ruff format --check .
 
+      - name: mypy
+        run: mypy firestarter_ui
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      # fetch-depth: 0 so setuptools-scm finds the tags.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the Qt system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1
+
+      - name: Install package + test deps
+        run: pip install -e .[test]
+
       - name: pytest
         env:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q
+
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Build the sdist and the wheel
+        run: python -m pip install --upgrade build twine && python -m build
+
+      - name: Check the package metadata
+        run: |
+          set -euo pipefail
+          twine check --strict dist/*
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 1
+          test "$(ls dist/*.whl | wc -l)" -eq 1
+
+      # A name different from release.yml's `dist` artifact, so that the two never collide.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-dist
+          path: dist/
+          retention-days: 7
