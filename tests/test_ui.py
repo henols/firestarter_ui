@@ -45,6 +45,20 @@ def test_classify_levels():
     assert classify("Chip OK") == "ok"
 
 
+def test_classify_ignores_timing_suffix():
+    assert classify("Read complete (1.20s, 45.3 KiB/s). Data saved to a.bin") == "ok"
+    assert classify("Write to W27C512 successful (1.20s, 45.3 KiB/s).") == "ok"
+    assert (
+        classify(
+            "Write to W27C512: verified -- the read-back matches. "
+            "(write 1.20s, 45.3 KiB/s; verify 0.88s, 60.0 KiB/s)"
+        )
+        == "ok"
+    )
+    assert classify("RAM test PASSED: 62256 (March C-, 32768 bytes, 1.20s)") == "ok"
+    assert classify("Write to W27C512 failed (0.50s).") == "error"
+
+
 def test_runner_failed_start_releases_busy(app, monkeypatch):
     from PySide6.QtCore import QDeadlineTimer, QEventLoop
 
