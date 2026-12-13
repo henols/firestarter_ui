@@ -10,7 +10,7 @@ Desktop UI for the [Firestarter](https://github.com/henols/firestarter) EPROM pr
 
 Every hardware action runs the `firestarter` CLI, so the UI keeps the CLI's safety checks.
 
-Install it from source. The `firestarter-ui` package on PyPI is still the old Tk UI (0.1.x), and
+Install it from source. The `firestarter-ui` package on PyPI is still the old Tk UI, and
 a release of this UI is not published yet.
 
 ```bash
@@ -18,7 +18,7 @@ pip install git+https://github.com/henols/firestarter_ui.git
 firestarter-ui
 ```
 
-The install pulls in the `firestarter` CLI (3.3.x) from PyPI.
+The install pulls in the `firestarter` CLI from PyPI.
 
 To work on the UI, refer to [DEVELOPMENT.md](DEVELOPMENT.md).
 

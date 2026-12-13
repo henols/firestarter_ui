@@ -14,7 +14,7 @@ QT_QPA_PLATFORM=offscreen pytest
 ```
 
 Headless Qt tests need `QT_QPA_PLATFORM=offscreen`. CI runs the same checks, runs the tests on
-Python 3.11, 3.12 and 3.13, builds the sdist and the wheel, and checks them with
+the Python versions in its matrix, builds the sdist and the wheel, and checks them with
 `twine check --strict`.
 
 ## Releasing
@@ -23,8 +23,8 @@ The tag is the version: `setuptools-scm` reads it, and no file holds it. Push a 
 want to publish. A PyPI version can never be reused.
 
 ```bash
-git tag 3.3.0b1 <commit-on-main>
-git push origin 3.3.0b1
+git tag <X.Y.ZbN> <commit-on-main>
+git push origin <X.Y.ZbN>
 ```
 
 The tag must be `X.Y.Z`, `X.Y.ZbN` or `X.Y.ZrcN` and must point at a commit on `main`. Its `X.Y`
