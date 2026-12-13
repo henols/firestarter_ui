@@ -21,7 +21,7 @@ def clean(text: str) -> str:
 
 _ERROR = re.compile(r"error|fail|refus|mismatch|abort|not blank")
 _WARN = re.compile(r"warn|caution")
-_OK = re.compile(r"success|verified|complete|\bok\b")
+_OK = re.compile(r"success|verified|complete|passed|\bok\b")
 
 
 def classify(line: str) -> str:
