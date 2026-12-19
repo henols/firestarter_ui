@@ -21,8 +21,7 @@ REV01_HEADERS = (
 INFO_FIELDS = (
     ("Name", "name"),
     ("Manufacturer", "manufacturer"),
-    ("Support status", "support_status"),
-    ("Reason", "unsupported_reason"),
+    ("Cannot program", "cannot_program"),
     ("Number of pins", "pin_count"),
     ("Memory size", "memory_size_hex"),
     ("Type", "type_str"),

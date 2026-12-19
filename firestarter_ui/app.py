@@ -148,10 +148,10 @@ class ChipCard(QFrame):
         facts = [
             ("Capacity", format_size(chip.size)),
             ("Pins", f"DIP-{chip.pins}"),
-            ("VCC / VPP", f"{chip.vcc_mv / 1000:g} V / {chip.vpp_mv / 1000:g} V"),
+            ("VCC", f"{chip.vcc_mv / 1000:g} V"),
+            ("VPP", f"{chip.vpp_mv / 1000:g} V" if chip.vpp_mv else "none"),
             ("Pinout", chip.pinout),
             ("Protocol", f"0x{chip.protocol:02X}"),
-            ("Support", chip.status or "-"),
         ]
         for i, (k, v) in enumerate(facts):
             key = QLabel(k)
