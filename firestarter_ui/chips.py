@@ -27,7 +27,6 @@ class Chip:
     vcc_mv: int
     pinout: str
     protocol: int
-    status: str
     cli_name: str  # what to pass to the firestarter CLI
     search_text: str = field(default="", compare=False)
 
@@ -66,7 +65,6 @@ def load_chips() -> list[Chip]:
                     vcc_mv=int(electrical.get("vcc_mv", 0)),
                     pinout=row.get("pinout", ""),
                     protocol=int(programming.get("algorithm", 0)),
-                    status=row.get("support_status", ""),
                     cli_name=cli_name,
                     search_text=f"{part_numbers} {manufacturer} {kind}".lower(),
                 )
