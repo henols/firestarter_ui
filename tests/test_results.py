@@ -54,9 +54,10 @@ def outcome(bad_ranges=(), total=16, compared=None, extra_ranges=0):
     return CompareOutcome(match=not ranges and compared == total, result=result)
 
 
-def test_the_subtitle_names_the_chip_and_the_programmer():
+def test_the_subtitle_names_the_chip_only():
     r = results.verify_result(RUN, outcome())
-    assert r.subtitle == "W27C512 on Arduino Uno 1 (/dev/ttyACM0)"
+    assert r.subtitle == "W27C512 · WINBOND"  # no programmer, no port
+    assert RUN.started == "W27C512 on Arduino Uno 1 (/dev/ttyACM0)"  # the log line has them
     assert r.title == "Verify"
     assert dict(r.facts)["Time"] == "1.2 s"
 

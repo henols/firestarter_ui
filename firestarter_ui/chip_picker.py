@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from firestarter_ui.chip_card import ChipCard
 from firestarter_ui.chips import ALL, Chip, ChipFilter, ChipModel
+from firestarter_ui.dialogs import no_min_max
 
 
 class ChipPicker(QDialog):
@@ -27,6 +28,7 @@ class ChipPicker(QDialog):
 
     def __init__(self, chips: list[Chip], parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        no_min_max(self)
         self.setWindowTitle("Search chips")
         self.resize(1100, 720)
         self.model = ChipModel(chips, self)

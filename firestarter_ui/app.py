@@ -18,10 +18,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QMainWindow,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
@@ -31,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from firestarter_ui import pin_layout, programmers, results, theme, worker
+from firestarter_ui import dialogs, pin_layout, programmers, results, theme, worker
 from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
@@ -314,7 +312,7 @@ class MainWindow(QMainWindow):
         if chip is None:
             return
         if pin_layout.show_pin_layout(chip, self) is None:
-            QMessageBox.warning(self, "Pin layout", f"No pin layout for {chip.part}.")
+            dialogs.warn(self, "Pin layout", f"No pin layout for {chip.part}.")
 
     def _set_enabled(self) -> None:
         busy = self.busy()
@@ -454,7 +452,7 @@ class MainWindow(QMainWindow):
 
     def _other_port(self) -> None:
         """Ask for a port that the USB scan did not list, add it, and probe it."""
-        text, ok = QInputDialog.getText(
+        text, ok = dialogs.get_text(
             self, "Other port", "Serial port (for example /dev/ttyUSB1 or COM5):"
         )
         port = text.strip()
@@ -527,7 +525,7 @@ class MainWindow(QMainWindow):
         w.cancelled.connect(self._op_cancelled)
         w.finished.connect(self._op_finished)
         self.worker = w
-        self.log.add(f"{name}: {self._run.subtitle}…", "info")
+        self.log.add(f"{name}: {self._run.started}…", "info")
         self.statusBar().showMessage("Working…")
         self._set_enabled()
         self._started = time.monotonic()
@@ -617,13 +615,10 @@ class MainWindow(QMainWindow):
     def do_write(self) -> None:
         chip, force = self._chip_and_force()
         data = bytes(self.hex.data())
-        if (
-            QMessageBox.question(
-                self,
-                "Write chip",
-                f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten.",
-            )
-            != QMessageBox.Yes
+        if not dialogs.confirm(
+            self,
+            "Write chip",
+            f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten.",
         ):
             return
 
@@ -672,15 +667,8 @@ class MainWindow(QMainWindow):
 
     def do_erase(self) -> None:
         chip, force = self._chip_and_force()
-        if (
-            QMessageBox.warning(
-                self,
-                "Erase chip",
-                f"Erase {chip.part}? This cannot be undone.",
-                QMessageBox.Yes | QMessageBox.Cancel,
-                QMessageBox.Cancel,
-            )
-            != QMessageBox.Yes
+        if not dialogs.confirm(
+            self, "Erase chip", f"Erase {chip.part}? This cannot be undone.", danger=True
         ):
             return
 
@@ -732,9 +720,7 @@ class MainWindow(QMainWindow):
             )
 
     def goto_address(self) -> None:
-        text, ok = QInputDialog.getText(
-            self, "Go to address", "Address (hex like 0x1F00, or decimal):"
-        )
+        text, ok = dialogs.get_text(self, "Go to address", "Address (hex like 0x1F00, or decimal):")
         if ok and text.strip():
             try:
                 self.hex.goto(int(text, 0))
@@ -742,7 +728,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Not a valid address")
 
     def find_bytes(self) -> None:
-        text, ok = QInputDialog.getText(
+        text, ok = dialogs.get_text(
             self, "Find", 'Hex bytes (e.g. DE AD BE EF) or text in quotes ("BASIC"):'
         )
         if not ok or not text.strip():

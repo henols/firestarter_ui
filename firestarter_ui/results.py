@@ -29,8 +29,13 @@ class Run:
 
     @property
     def subtitle(self) -> str:
-        part = self.chip.part if self.chip else ""
-        return f"{part} on {self.where}" if part else self.where
+        """The chip, for the result dialog. The programmer and the port are only in the log."""
+        return f"{self.chip.part} · {self.chip.manufacturer}" if self.chip else ""
+
+    @property
+    def started(self) -> str:
+        """The log line at the start: the chip, the programmer and the port."""
+        return f"{self.chip.part} on {self.where}" if self.chip else self.where
 
 
 @dataclass(frozen=True)

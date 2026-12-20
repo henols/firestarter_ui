@@ -12,6 +12,10 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
     logs it and opens `ResultDialog`. A new operation gets a builder in `results.py` and a test
     in `tests/test_results.py`. Classify a failure by its exception type, never by its text.
   - The safety checks are in the package (`firestarter.api.checks`); the UI adds none of its own.
+  - Make a modal dialog with the helpers in `dialogs.py`: `no_min_max(dialog)` for a QDialog,
+    and `get_text` / `confirm` / `warn` in place of the static `QInputDialog` / `QMessageBox`
+    functions. A modal dialog has no minimize or maximize button.
+  - A result dialog names the chip only. The programmer and the port go to the log.
   - Connect a worker signal to a bound method of a QObject in the GUI thread, not to a lambda, so
     Qt queues the call to the GUI thread.
   - The programmer list and probe (`programmers.py`): `api.list_boards()` (opens no port) and

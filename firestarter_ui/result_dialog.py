@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from firestarter_ui.chips import Chip
+from firestarter_ui.dialogs import no_min_max
 from firestarter_ui.results import ERROR, OK, WARN, Result
 
 LEVEL_COLORS = {OK: "#30a46c", WARN: "#f5a524", ERROR: "#e5484d"}
@@ -40,6 +41,7 @@ class ResultDialog(QDialog):
         on_select: Callable[[Chip], None] | None = None,
     ) -> None:
         super().__init__(parent)
+        no_min_max(self)
         self.outcome = result
         self.setWindowTitle(result.title)
         lay = QVBoxLayout(self)
@@ -66,6 +68,7 @@ class ResultDialog(QDialog):
         self.subtitle.setWordWrap(True)
         text.addWidget(self.headline)
         text.addWidget(self.subtitle)
+        self.subtitle.setVisible(bool(result.subtitle))
         head.addLayout(text, 1)
         lay.addLayout(head)
 

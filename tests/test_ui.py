@@ -546,7 +546,8 @@ def test_read_puts_the_bytes_into_the_buffer(app, fake_session):
     assert "W27C512 (read)" in win.file_label.text()
     assert win.progress.value() == 100
     d = _dialog(win, "ok", "Read complete")
-    assert d.subtitle.text() == "W27C512 on the first programmer found"
+    assert d.subtitle.text() == f"W27C512 · {win.current_chip().manufacturer}"
+    assert "/dev/" not in d.subtitle.text() and "programmer" not in d.subtitle.text()
     assert d.facts()["Size"] == "32 bytes"
     assert any(t.startswith("Read: Read complete — Size: 32 bytes") for t in _log(win, "ok"))
     assert win.btns["read"].isEnabled()
@@ -585,9 +586,10 @@ def test_blank_check_ok(app, fake_session):
 
 def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
     from firestarter.api import WriteResult
-    from PySide6.QtWidgets import QMessageBox
 
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    from firestarter_ui import dialogs
+
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
     win = _window_with_chip(app)
     win._set_buffer(b"\x01\x02", "buffer")
     fake_session.results["write"] = WriteResult(verify=_outcome([], total=2), timing="0.1s")
@@ -689,14 +691,14 @@ def test_close_waits_for_a_running_operation(app, fake_session):
 
 def test_other_port_is_added_and_probed(app, fake_session, monkeypatch):
     from firestarter.api import ProgrammerInfo
-    from PySide6.QtWidgets import QInputDialog
 
+    from firestarter_ui import dialogs
     from firestarter_ui.app import OTHER_PORT, MainWindow
 
     fake_session.results["identify"] = ProgrammerInfo.from_identity(
         "/dev/ttyS5", "3.3.2:uno", "Rev 2.2"
     )
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (" /dev/ttyS5 ", True))
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: (" /dev/ttyS5 ", True))
     win = MainWindow()
     win.settings.remove("port")
     win._refresh_ports()
@@ -715,12 +717,11 @@ def test_other_port_is_added_and_probed(app, fake_session, monkeypatch):
 
 
 def test_other_port_cancelled_goes_back(app, monkeypatch):
-    from PySide6.QtWidgets import QInputDialog
-
+    from firestarter_ui import dialogs
     from firestarter_ui.app import OTHER_PORT, MainWindow
 
     _bench(monkeypatch)
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", False))
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("", False))
     win = MainWindow()
     win.settings.remove("port")
     win._refresh_ports()
@@ -732,3 +733,54 @@ def test_other_port_cancelled_goes_back(app, monkeypatch):
     assert win.current_programmer().port == "/dev/ttyACM1"
     win.settings.remove("port")
     win.close()
+
+
+# ---- modal dialogs: a title and a close button, no minimize or maximize button ----
+
+
+def _no_min_max(widget):
+    flags = widget.windowFlags()
+    assert flags & Qt.WindowCloseButtonHint
+    assert not flags & Qt.WindowMinimizeButtonHint
+    assert not flags & Qt.WindowMaximizeButtonHint
+
+
+def test_the_app_dialogs_have_no_minimize_or_maximize_button(app, fake_session):
+    from firestarter_ui import pin_layout
+
+    win = _window_with_chip(app)
+    _no_min_max(win.picker)
+    dlg = pin_layout.show_pin_layout(win.current_chip(), win)
+    _no_min_max(dlg)
+    dlg.close()
+    fake_session.results["chip_id"] = _chip_id_ok()
+    win.do_id()
+    _wait_idle(app, win)
+    _no_min_max(win.result_dialog)
+    win.close()
+
+
+def test_the_question_boxes_have_no_minimize_or_maximize_button(app, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+
+    from firestarter_ui import dialogs
+
+    seen = []
+
+    def fake_exec(answer):
+        def run(self):
+            seen.append(self)
+            _no_min_max(self)
+            return answer
+
+        return run
+
+    monkeypatch.setattr(QInputDialog, "exec", fake_exec(QDialog.Accepted))
+    assert dialogs.get_text(None, "Go to", "Address:", "0x10") == ("0x10", True)
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec(QMessageBox.Yes))
+    assert dialogs.confirm(None, "Write chip", "Write?") is True
+    dialogs.warn(None, "Pin layout", "No pin layout.")
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec(QMessageBox.Cancel))
+    assert dialogs.confirm(None, "Erase chip", "Erase?", danger=True) is False
+    assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Cancel)
+    assert len(seen) == 4

@@ -8,6 +8,8 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout, QWidget
 
+from firestarter_ui.dialogs import no_min_max
+
 from .chips import Chip
 from .eprom_info_data import get_eprom_info, pinout_model
 from .theme import ACCENT
@@ -110,6 +112,7 @@ class PinLayoutDialog(QDialog):
 
     def __init__(self, name: str, model: dict, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        no_min_max(self)
         self.setWindowTitle(f"Pin layout — {name}")
         lay = QVBoxLayout(self)
         self.title = QLabel(name)
