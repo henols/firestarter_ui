@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from html import escape
 from typing import Any
 
@@ -30,15 +31,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from firestarter_ui import pin_layout, programmers, theme, worker
+from firestarter_ui import pin_layout, programmers, results, theme, worker
 from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.hexview import CompareView
+from firestarter_ui.result_dialog import ResultDialog
 
 LOG_COLORS = {"error": "#e5484d", "warn": "#f5a524", "ok": "#30a46c", "info": None}
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
+Builder = Callable[[results.Run, Any], results.Result]
 OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
 
 
@@ -115,7 +118,11 @@ class MainWindow(QMainWindow):
         self.resize(1360, 860)
         self.settings = QSettings("firestarter", "firestarter-gui")
         self.worker: worker.OperationWorker | None = None
-        self._on_result: Callable[[Any], None] | None = None
+        self._build: Builder | None = None
+        self._run: results.Run | None = None
+        self._notices: list[tuple[str, str]] = []
+        self._started = 0.0
+        self.result_dialog: ResultDialog | None = None
         self._closing = False
         self.db: Any = None  # the firestarter EpromDatabase, shared by the chip list and sessions
         self.chips: list[Chip] = []
@@ -492,8 +499,12 @@ class MainWindow(QMainWindow):
     def busy(self) -> bool:
         return self.worker is not None
 
-    def run(self, name: str, op: worker.Operation, on_result: Callable[[Any], None]) -> None:
-        """Run ``op(session, on_progress, on_notice, cancel)`` on the chosen programmer."""
+    def run(self, name: str, op: worker.Operation, build: Builder) -> None:
+        """Run ``op(session, on_progress, on_notice, cancel)`` on the chosen programmer.
+
+        ``build(run, value)`` turns the value the operation returns into the ``Result`` that
+        is shown.
+        """
         if self.busy() or self.probing():
             return
         current = self.current_programmer()
@@ -501,7 +512,13 @@ class MainWindow(QMainWindow):
         if port:
             self.settings.setValue("port", port)
         self.progress.setValue(0)
-        self._on_result = on_result
+        self._build = build
+        self._run = results.Run(
+            name,
+            self.current_chip(),
+            f"{current.name} ({port})" if current and port else "the first programmer found",
+        )
+        self._notices = []
         w = worker.OperationWorker(name, op, port, self.db, self)
         w.progress.connect(self.progress.setValue)
         w.notice.connect(self._op_notice)
@@ -510,9 +527,10 @@ class MainWindow(QMainWindow):
         w.cancelled.connect(self._op_cancelled)
         w.finished.connect(self._op_finished)
         self.worker = w
-        self.log.add(f"{name} on {port or 'the first programmer found'}…", "info")
+        self.log.add(f"{name}: {self._run.subtitle}…", "info")
         self.statusBar().showMessage("Working…")
         self._set_enabled()
+        self._started = time.monotonic()
         w.start()
 
     def cancel_operation(self) -> None:
@@ -522,45 +540,62 @@ class MainWindow(QMainWindow):
             self._set_enabled()
 
     def _op_notice(self, level: str, text: str) -> None:
+        self._notices.append((level, text))
         self.log.add(text, level)
 
-    def _op_succeeded(self, result: Any) -> None:
+    def _finished_run(self) -> results.Run:
+        assert self._run is not None
+        return replace(
+            self._run,
+            seconds=time.monotonic() - self._started,
+            notices=tuple(self._notices),
+        )
+
+    def _op_succeeded(self, value: Any) -> None:
         self.progress.setValue(100)
-        self.statusBar().showMessage("Done")
-        handler, self._on_result = self._on_result, None
-        if handler is not None:
-            handler(result)
+        build, self._build = self._build, None
+        if build is not None:
+            self.show_result(build(self._finished_run(), value))
 
     def _op_failed(self, exc: BaseException) -> None:
         self.progress.setValue(0)
-        level, text = worker.describe_error(exc)
-        self.log.add(text, level)
-        self.statusBar().showMessage("Refused — see log" if level == "warn" else "Failed — see log")
+        self.show_result(results.error_result(self._finished_run(), exc))
 
     def _op_cancelled(self) -> None:
         self.progress.setValue(0)
-        name = self.worker.name if self.worker else ""
-        partly = " The chip can be partly changed." if name in ("Write", "Erase") else ""
-        self.log.add(f"{name} cancelled.{partly}", "warn")
-        self.statusBar().showMessage("Cancelled")
+        self.show_result(results.cancelled_result(self._finished_run()))
 
     def _op_finished(self) -> None:
         w, self.worker = self.worker, None
-        self._on_result = None
+        self._build = None
         if w is not None:
             w.deleteLater()
         self._set_enabled()
         if self._closing:
             self.close()
 
-    def _log_compare(self, outcome: Any, what: str, jump: bool) -> None:
-        level, lines = worker.describe_compare(outcome, what)
-        for line in lines:
-            self.log.add(line, level)
-        first = worker.first_mismatch(outcome)
+    # ---- results -------------------------------------------------------
+    def show_result(self, result: results.Result) -> None:
+        """Log the result, show it in the status bar, and open the result dialog."""
+        self.log.add(f"{result.title}: {result.summary()}", result.level)
+        for line in result.details:
+            if line:
+                self.log.add(line, result.level)
+        self.statusBar().showMessage(f"{result.title}: {result.headline}")
+        if self.result_dialog is not None:
+            self.result_dialog.close()
+            self.result_dialog.deleteLater()
+        self.result_dialog = ResultDialog(
+            result, self, on_goto=self.show_range, on_select=self.set_chip
+        )
+        if not self._closing:
+            self.result_dialog.open()
+
+    def show_range(self, start: int, end: int) -> None:
+        """Select the bytes ``start``..``end`` in the hex view, as far as the buffer goes."""
         size = len(self.hex.data())
-        if jump and first is not None and first[0] < size:
-            self.hex.select_range(first[0], min(first[1], size - 1))
+        if start < size:
+            self.hex.select_range(start, min(end, size - 1))
 
     def _chip_and_force(self) -> tuple[Chip, bool]:
         chip = self.current_chip()
@@ -573,9 +608,9 @@ class MainWindow(QMainWindow):
         def op(s, progress, notice, cancel):
             return s.read(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
 
-        def done(data: bytes) -> None:
+        def done(run: results.Run, data: bytes) -> results.Result:
             self._set_buffer(data, f"{chip.part} (read)")
-            self.log.add(f"Read {len(data):,} bytes from {chip.part}", "ok")
+            return results.read_result(run, data)
 
         self.run("Read", op, done)
 
@@ -604,13 +639,7 @@ class MainWindow(QMainWindow):
                 cancel=cancel,
             )
 
-        def done(result: Any) -> None:
-            timing = f" ({result.timing})" if result.timing else ""
-            self.log.add(f"Wrote {len(data):,} bytes to {chip.part}{timing}", "ok")
-            if result.verify is not None:
-                self._log_compare(result.verify, "Verify", jump=True)
-
-        self.run("Write", op, done)
+        self.run("Write", op, lambda run, value: results.write_result(run, len(data), value))
 
     def do_verify(self) -> None:
         chip, force = self._chip_and_force()
@@ -621,7 +650,7 @@ class MainWindow(QMainWindow):
                 chip.cli_name, data, full=True, force=force, on_progress=progress, cancel=cancel
             )
 
-        self.run("Verify", op, lambda outcome: self._log_compare(outcome, "Verify", jump=True))
+        self.run("Verify", op, results.verify_result)
 
     def do_blank(self) -> None:
         chip, force = self._chip_and_force()
@@ -631,9 +660,7 @@ class MainWindow(QMainWindow):
                 chip.cli_name, full=True, force=force, on_progress=progress, cancel=cancel
             )
 
-        self.run(
-            "Blank check", op, lambda outcome: self._log_compare(outcome, "Blank check", False)
-        )
+        self.run("Blank check", op, results.blank_result)
 
     def do_id(self) -> None:
         chip, force = self._chip_and_force()
@@ -641,49 +668,7 @@ class MainWindow(QMainWindow):
         def op(s, progress, notice, cancel):
             return s.chip_id(chip.cli_name, force=force)
 
-        self.run("Chip ID", op, lambda result: self._id_done(chip, result))
-
-    def _id_done(self, chip: Chip, result: Any) -> None:
-        def hex_id(value: int | None) -> str:
-            return NO_VALUE if value is None else f"0x{value:X}"
-
-        if result.match:
-            self.log.add(f"Chip ID of {chip.part} is OK ({hex_id(result.expected)})", "ok")
-            return
-        self.log.add(
-            f"Chip ID mismatch: {chip.part} has {hex_id(result.expected)}, "
-            f"the chip sent {hex_id(result.detected)}",
-            "error",
-        )
-        found = self._candidate_chips(result.candidates)
-        if not found:
-            self.log.add("No chip in the database has that ID", "warn")
-            return
-        self.log.add("Chips with that ID: " + ", ".join(c.cli_name for c in found), "warn")
-        names = [f"{c.part} — {c.manufacturer}" for c in found]
-        name, ok = QInputDialog.getItem(
-            self,
-            "Chip ID mismatch",
-            f"The chip sent ID {hex_id(result.detected)}. Select one of these chips?",
-            names,
-            0,
-            False,
-        )
-        if ok:
-            self.set_chip(found[names.index(name)])
-
-    def _candidate_chips(self, candidates: list[Any]) -> list[Chip]:
-        """The chips of the chip list that the ``ChipIdResult`` candidates name."""
-        found: list[Chip] = []
-        for row in candidates:
-            for c in self.chips:
-                if (
-                    c.aliases == row.get("name")
-                    and c.manufacturer == row.get("manufacturer")
-                    and c not in found
-                ):
-                    found.append(c)
-        return found
+        self.run("Chip ID", op, lambda run, value: results.chip_id_result(run, value, self.chips))
 
     def do_erase(self) -> None:
         chip, force = self._chip_and_force()
@@ -702,12 +687,7 @@ class MainWindow(QMainWindow):
         def op(s, progress, notice, cancel):
             return s.erase(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
 
-        def done(result: Any) -> None:
-            self.log.add(f"Erased {chip.part}", "ok")
-            if result.blank is not None:
-                self._log_compare(result.blank, "Blank check", jump=False)
-
-        self.run("Erase", op, done)
+        self.run("Erase", op, results.erase_result)
 
     # ---- binary handling ---------------------------------------------
     def _set_buffer(self, data: bytes, label: str) -> None:
@@ -742,11 +722,13 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Compare with…")
         if path:
             with open(path, "rb") as fh:
-                self.compare.set_reference(fh.read(), os.path.basename(path))
-            n = len(self.compare.diff_offsets())
-            self.log.add(
-                f"Compared with {os.path.basename(path)}: {n} differing byte(s)",
-                "ok" if n == 0 else "warn",
+                ref = fh.read()
+            name = os.path.basename(path)
+            self.compare.set_reference(ref, name)
+            self.show_result(
+                results.compare_file_result(
+                    name, len(self.hex.data()), len(ref), self.compare.diff_offsets()
+                )
             )
 
     def goto_address(self) -> None:

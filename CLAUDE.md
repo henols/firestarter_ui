@@ -7,8 +7,11 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
   - Chip operations (`worker.py`): an `OperationWorker` (QThread) makes `Session(port, db=...)`,
     calls the method, and sends `Progress`, `Notice` and the typed result or exception to the
     window as signals. Cancel sets the `threading.Event` the method takes.
-  - Show a failure from its exception type (`worker.describe_error`), never from its text. The
-    safety checks are in the package (`firestarter.api.checks`); the UI adds none of its own.
+  - Every operation ends in a result dialog. `results.py` (no Qt) turns the typed value or
+    the exception into a `Result` (level, headline, facts, details); `MainWindow.show_result`
+    logs it and opens `ResultDialog`. A new operation gets a builder in `results.py` and a test
+    in `tests/test_results.py`. Classify a failure by its exception type, never by its text.
+  - The safety checks are in the package (`firestarter.api.checks`); the UI adds none of its own.
   - Connect a worker signal to a bound method of a QObject in the GUI thread, not to a lambda, so
     Qt queues the call to the GUI thread.
   - The programmer list and probe (`programmers.py`): `api.list_boards()` (opens no port) and

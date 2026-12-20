@@ -525,6 +525,14 @@ def _outcome(bad_ranges, total=16):
     return CompareOutcome(match=bad == 0, result=result)
 
 
+def _dialog(win, level, headline_start):
+    d = win.result_dialog
+    assert d is not None and d.isVisible()
+    assert d.outcome.level == level
+    assert d.headline.text().startswith(headline_start), d.headline.text()
+    return d
+
+
 def test_read_puts_the_bytes_into_the_buffer(app, fake_session):
     win = _window_with_chip(app)
     win.force.setChecked(True)
@@ -537,12 +545,15 @@ def test_read_puts_the_bytes_into_the_buffer(app, fake_session):
     assert win.hex.data() == bytes(range(32))
     assert "W27C512 (read)" in win.file_label.text()
     assert win.progress.value() == 100
-    assert "Read 32 bytes from W27C512" in _log(win, "ok")
+    d = _dialog(win, "ok", "Read complete")
+    assert d.subtitle.text() == "W27C512 on the first programmer found"
+    assert d.facts()["Size"] == "32 bytes"
+    assert any(t.startswith("Read: Read complete — Size: 32 bytes") for t in _log(win, "ok"))
     assert win.btns["read"].isEnabled()
     win.close()
 
 
-def test_verify_mismatch_logs_the_ranges_and_moves_the_cursor(app, fake_session):
+def test_verify_mismatch_shows_the_ranges_and_goes_to_the_first(app, fake_session):
     win = _window_with_chip(app)
     win._set_buffer(bytes(16), "buffer")
     fake_session.results["verify"] = _outcome([(4, 5), (9, 9)])
@@ -550,10 +561,15 @@ def test_verify_mismatch_logs_the_ranges_and_moves_the_cursor(app, fake_session)
     _wait_idle(app, win)
     assert fake_session.calls[0][2] == (win.current_chip().cli_name, bytes(16))
     assert fake_session.calls[0][3]["full"] is True
-    errors = _log(win, "error")
-    assert errors[0] == "Verify: 3 bad byte(s) in 16 bytes compared"
-    assert "Mismatch 0x000004-0x000005 (2 bytes)" in errors
+    d = _dialog(win, "error", "Verify failed")
+    assert d.facts()["Bad bytes"] == "3"
+    assert d.facts()["First difference"] == "0x000004"
+    assert d.details.isVisible()
+    assert "Mismatch 0x000004-0x000005 (2 bytes)" in d.details.toPlainText()
+    assert "Mismatch 0x000004-0x000005 (2 bytes)" in _log(win, "error")
+    d.buttons["goto"].click()
     assert win.hex.cursor() == (4, 5)
+    assert not d.isVisible()
     win.close()
 
 
@@ -562,11 +578,12 @@ def test_blank_check_ok(app, fake_session):
     fake_session.results["blank_check"] = _outcome([])
     win.do_blank()
     _wait_idle(app, win)
-    assert "Blank check: OK, 16 bytes" in _log(win, "ok")
+    d = _dialog(win, "ok", "The chip is blank")
+    assert d.details is None and "goto" not in d.buttons
     win.close()
 
 
-def test_write_logs_the_notice_and_the_verify(app, fake_session, monkeypatch):
+def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
     from firestarter.api import WriteResult
     from PySide6.QtWidgets import QMessageBox
 
@@ -578,25 +595,31 @@ def test_write_logs_the_notice_and_the_verify(app, fake_session, monkeypatch):
     _wait_idle(app, win)
     assert fake_session.calls[0][3]["verify"] is True
     assert "write notice" in _log(win, "warn")
-    assert "Wrote 2 bytes to W27C512 (0.1s)" in _log(win, "ok")
-    assert "Verify: OK, 2 bytes" in _log(win, "ok")
+    d = _dialog(win, "warn", "Write complete and verified")  # the notice is a warning
+    assert d.facts()["Verify"] == "OK"
+    assert "write notice" in d.details_text() and d.details is None  # short: shown as text
     win.close()
 
 
-def test_errors_are_logged_by_type(app, fake_session):
+def test_errors_are_shown_by_type(app, fake_session):
     from firestarter.api import OperationFailedError, RefusedError, SerialError
 
     win = _window_with_chip(app)
     fake_session.raises["blank_check"] = RefusedError("the start address is negative.")
     win.do_blank()
     _wait_idle(app, win)
-    assert "Refused: the start address is negative." in _log(win, "warn")
+    d = _dialog(win, "warn", "Blank check refused")
+    assert d.facts()["Reason"] == "the start address is negative."
     fake_session.raises["blank_check"] = OperationFailedError(
         "Blank check of W27C512 failed", cause=SerialError("no programmer found")
     )
     win.do_blank()
     _wait_idle(app, win)
-    assert "Blank check of W27C512 failed: no programmer found" in _log(win, "error")
+    from shiboken6 import isValid
+
+    assert win.result_dialog is not d and not isValid(d)  # the new result replaces the old
+    d = _dialog(win, "error", "Blank check failed")
+    assert "Cause: SerialError: no programmer found" in d.details_text()
     assert win.btns["blank"].isEnabled()
     win.close()
 
@@ -611,15 +634,23 @@ def test_cancel_stops_the_operation(app, fake_session):
     assert not win.cancel_btn.isEnabled()
     fake_session.gate.set()
     _wait_idle(app, win)
-    assert "Read cancelled." in _log(win, "warn")
+    _dialog(win, "warn", "Read cancelled")
     assert win.hex.data() == b""
     assert win.btns["read"].isEnabled() and not win.cancel_btn.isVisibleTo(win)
     win.close()
 
 
-def test_chip_id_mismatch_offers_the_candidates(app, fake_session, monkeypatch):
+def test_chip_id_ok(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["chip_id"] = _chip_id_ok()
+    win.do_id()
+    _wait_idle(app, win)
+    assert _dialog(win, "ok", "Chip ID OK").facts()["Chip ID"] == "0xDA08"
+    win.close()
+
+
+def test_chip_id_mismatch_offers_the_candidates(app, fake_session):
     from firestarter.api import ChipIdResult
-    from PySide6.QtWidgets import QInputDialog
 
     win = _window_with_chip(app)
     other = next(c for c in win.chips if c.part == "27C256")
@@ -629,18 +660,16 @@ def test_chip_id_mismatch_offers_the_candidates(app, fake_session, monkeypatch):
         detected=0x8C,
         candidates=[{"name": other.aliases, "manufacturer": other.manufacturer}],
     )
-    offered = []
-
-    def get_item(parent, title, label, items, current, editable):
-        offered.extend(items)
-        return items[0], True
-
-    monkeypatch.setattr(QInputDialog, "getItem", get_item)
     win.do_id()
     _wait_idle(app, win)
-    assert "Chip ID mismatch: W27C512 has 0xDA08, the chip sent 0x8C" in _log(win, "error")
-    assert offered == [f"27C256 — {other.manufacturer}"]
+    d = _dialog(win, "error", "Chip ID mismatch")
+    assert (d.facts()["Expected"], d.facts()["Read"]) == ("0xDA08", "0x008C")
+    assert [d.chip_list.item(i).text() for i in range(d.chip_list.count())] == [
+        f"27C256 — {other.manufacturer}"
+    ]
+    d.buttons["select"].click()
     assert win.current_chip() == other
+    assert not d.isVisible()
     win.close()
 
 
