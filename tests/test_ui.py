@@ -12,7 +12,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from firestarter_ui.chips import ChipFilter, ChipModel, load_chips  # noqa: E402
 from firestarter_ui.hexview import HexView  # noqa: E402
-from firestarter_ui.runner import classify  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -34,47 +33,6 @@ def test_hexview_compare_and_find(app):
     assert view.find(b"\x10\x11")
     view.set_compare(bytes(range(255)) + b"\x00")
     assert view.diff_offsets() == [255]
-
-
-def test_classify_levels():
-    assert classify("ERROR: boom") == "error"
-    assert classify("Not blank, at 0x000010, v: 0x00") == "error"
-    assert classify("Blank check for W27C512 failed.") == "error"
-    assert classify("Blank checking EPROM W27C512") == "info"
-    assert classify("Look at the token") == "info"
-    assert classify("Blank check for W27C512 successful (1.20s).") == "ok"
-    assert classify("Chip OK") == "ok"
-
-
-def test_classify_ignores_timing_suffix():
-    assert classify("Read complete (1.20s, 45.3 KiB/s). Data saved to a.bin") == "ok"
-    assert classify("Write to W27C512 successful (1.20s, 45.3 KiB/s).") == "ok"
-    assert (
-        classify(
-            "Write to W27C512: verified -- the read-back matches. "
-            "(write 1.20s, 45.3 KiB/s; verify 0.88s, 60.0 KiB/s)"
-        )
-        == "ok"
-    )
-    assert classify("RAM test PASSED: 62256 (March C-, 32768 bytes, 1.20s)") == "ok"
-    assert classify("Write to W27C512 failed (0.50s).") == "error"
-
-
-def test_runner_failed_start_releases_busy(app, monkeypatch):
-    from PySide6.QtCore import QDeadlineTimer, QEventLoop
-
-    from firestarter_ui import runner as runner_mod
-
-    monkeypatch.setattr(runner_mod.sys, "executable", "/nonexistent/python")
-    r = runner_mod.Runner()
-    done = []
-    r.finished.connect(lambda code, crashed: done.append((code, crashed)))
-    assert r.run(["hw"])
-    deadline = QDeadlineTimer(5000)
-    while not done and not deadline.hasExpired():
-        app.processEvents(QEventLoop.AllEvents, 50)
-    assert done == [(-1, True)]
-    assert not r.busy()
 
 
 def test_main_window_builds(app):
@@ -369,17 +327,25 @@ def test_closing_the_comparison_keeps_the_place_and_clears_the_status(app):
     win.close()
 
 
-def test_force_is_a_check_box_that_adds_the_flag(app):
+def test_force_is_a_check_box_that_goes_to_the_call(app, fake_session):
     from PySide6.QtWidgets import QCheckBox
 
-    from firestarter_ui.app import MainWindow
-
-    win = MainWindow()
-    assert isinstance(win.force, QCheckBox)
-    assert "--force" not in win._args("read", "x")
+    win = _window_with_chip(app)
+    assert isinstance(win.force, QCheckBox) and not win.force.isChecked()
+    fake_session.results["chip_id"] = _chip_id_ok()
+    win.do_id()
+    _wait_idle(app, win)
     win.force.setChecked(True)
-    assert win._args("read", "x") == ["read", "x", "--force"]
+    win.do_id()
+    _wait_idle(app, win)
+    assert [c[3]["force"] for c in fake_session.calls] == [False, True]
     win.close()
+
+
+def _chip_id_ok():
+    from firestarter.api import ChipIdResult
+
+    return ChipIdResult(match=True, expected=0xDA08, detected=0xDA08)
 
 
 def test_pin_layout_button_sits_next_to_search(app):
@@ -414,7 +380,9 @@ def _bench(monkeypatch, saved_port=None):
             status=programmers.READY,
             fw_version="3.3.2",
             fw_board="uno",
-            hw_revision="Rev 2.1 (override), Detected HW: Rev 2.0-class",
+            hw_revision="Rev 2.1",
+            hw_detected="Rev 2.0-class",
+            hw_override=True,
         )
 
     monkeypatch.setattr(programmers, "discover", lambda: programmers.number_duplicates(found))
@@ -444,6 +412,7 @@ def test_programmer_list_names_numbers_and_marks(app, monkeypatch):
         "Arduino Uno 1",
         "Arduino Uno 2",
         "USB serial board (CH340) — no Firestarter firmware",
+        "Other port…",
     ]
     assert win.refresh_btn.isEnabled()
     assert win.current_programmer().port == "/dev/ttyACM0"
@@ -489,7 +458,8 @@ def test_no_programmer_found(app):
     win = MainWindow()
     win._refresh_ports()
     assert win.probe_thread is None
-    assert win.port.count() == 0
+    assert [win.port.itemText(i) for i in range(win.port.count())] == ["Other port…"]
+    assert win.current_programmer() is None
     assert win.prog_card.title.text() == "No programmer found"
     win.close()
 
@@ -507,4 +477,229 @@ def test_chip_operations_wait_for_the_probe(app, monkeypatch):
     assert not win.btns["read"].isEnabled()
     _finish_probe(app, win)
     assert win.btns["read"].isEnabled()
+    win.close()
+
+
+# ---- chip operations through firestarter.api (a FakeSession, see conftest) ----
+
+
+def _window_with_chip(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    win.set_chip(next(c for c in win.chips if c.part == "W27C512"))
+    return win
+
+
+def _wait_idle(app, win):
+    from PySide6.QtCore import QDeadlineTimer, QEventLoop
+
+    deadline = QDeadlineTimer(5000)
+    while win.worker is not None and not deadline.hasExpired():
+        app.processEvents(QEventLoop.AllEvents, 20)
+    app.processEvents()
+    assert win.worker is None
+
+
+def _log(win, level=None):
+    return [t for _, lv, t in win.log._lines if level is None or lv == level]
+
+
+def _outcome(bad_ranges, total=16):
+    from firestarter.api import CompareOutcome, CompareResult, MismatchRange
+
+    ranges = [MismatchRange(a, b, b - a + 1) for a, b in bad_ranges]
+    bad = sum(r.count for r in ranges)
+    result = CompareResult(
+        total=total,
+        compared=total,
+        compared_start=0,
+        compared_end=total - 1,
+        bad=bad,
+        ranges=ranges,
+        extra_ranges=0,
+        extra_bytes=0,
+        aborted=False,
+    )
+    return CompareOutcome(match=bad == 0, result=result)
+
+
+def test_read_puts_the_bytes_into_the_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win.force.setChecked(True)
+    fake_session.results["read"] = bytes(range(32))
+    win.do_read()
+    assert win.busy() and win.cancel_btn.isVisibleTo(win)
+    _wait_idle(app, win)
+    method, port, args, kwargs = fake_session.calls[0]
+    assert (method, args, kwargs["force"]) == ("read", (win.current_chip().cli_name,), True)
+    assert win.hex.data() == bytes(range(32))
+    assert "W27C512 (read)" in win.file_label.text()
+    assert win.progress.value() == 100
+    assert "Read 32 bytes from W27C512" in _log(win, "ok")
+    assert win.btns["read"].isEnabled()
+    win.close()
+
+
+def test_verify_mismatch_logs_the_ranges_and_moves_the_cursor(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    fake_session.results["verify"] = _outcome([(4, 5), (9, 9)])
+    win.do_verify()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][2] == (win.current_chip().cli_name, bytes(16))
+    assert fake_session.calls[0][3]["full"] is True
+    errors = _log(win, "error")
+    assert errors[0] == "Verify: 3 bad byte(s) in 16 bytes compared"
+    assert "Mismatch 0x000004-0x000005 (2 bytes)" in errors
+    assert win.hex.cursor() == (4, 5)
+    win.close()
+
+
+def test_blank_check_ok(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["blank_check"] = _outcome([])
+    win.do_blank()
+    _wait_idle(app, win)
+    assert "Blank check: OK, 16 bytes" in _log(win, "ok")
+    win.close()
+
+
+def test_write_logs_the_notice_and_the_verify(app, fake_session, monkeypatch):
+    from firestarter.api import WriteResult
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01\x02", "buffer")
+    fake_session.results["write"] = WriteResult(verify=_outcome([], total=2), timing="0.1s")
+    win.do_write()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["verify"] is True
+    assert "write notice" in _log(win, "warn")
+    assert "Wrote 2 bytes to W27C512 (0.1s)" in _log(win, "ok")
+    assert "Verify: OK, 2 bytes" in _log(win, "ok")
+    win.close()
+
+
+def test_errors_are_logged_by_type(app, fake_session):
+    from firestarter.api import OperationFailedError, RefusedError, SerialError
+
+    win = _window_with_chip(app)
+    fake_session.raises["blank_check"] = RefusedError("the start address is negative.")
+    win.do_blank()
+    _wait_idle(app, win)
+    assert "Refused: the start address is negative." in _log(win, "warn")
+    fake_session.raises["blank_check"] = OperationFailedError(
+        "Blank check of W27C512 failed", cause=SerialError("no programmer found")
+    )
+    win.do_blank()
+    _wait_idle(app, win)
+    assert "Blank check of W27C512 failed: no programmer found" in _log(win, "error")
+    assert win.btns["blank"].isEnabled()
+    win.close()
+
+
+def test_cancel_stops_the_operation(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    fake_session.gate = threading.Event()
+    win.do_read()
+    win.cancel_btn.click()
+    assert not win.cancel_btn.isEnabled()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    assert "Read cancelled." in _log(win, "warn")
+    assert win.hex.data() == b""
+    assert win.btns["read"].isEnabled() and not win.cancel_btn.isVisibleTo(win)
+    win.close()
+
+
+def test_chip_id_mismatch_offers_the_candidates(app, fake_session, monkeypatch):
+    from firestarter.api import ChipIdResult
+    from PySide6.QtWidgets import QInputDialog
+
+    win = _window_with_chip(app)
+    other = next(c for c in win.chips if c.part == "27C256")
+    fake_session.results["chip_id"] = ChipIdResult(
+        match=False,
+        expected=0xDA08,
+        detected=0x8C,
+        candidates=[{"name": other.aliases, "manufacturer": other.manufacturer}],
+    )
+    offered = []
+
+    def get_item(parent, title, label, items, current, editable):
+        offered.extend(items)
+        return items[0], True
+
+    monkeypatch.setattr(QInputDialog, "getItem", get_item)
+    win.do_id()
+    _wait_idle(app, win)
+    assert "Chip ID mismatch: W27C512 has 0xDA08, the chip sent 0x8C" in _log(win, "error")
+    assert offered == [f"27C256 — {other.manufacturer}"]
+    assert win.current_chip() == other
+    win.close()
+
+
+def test_close_waits_for_a_running_operation(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    win.show()
+    fake_session.gate = threading.Event()
+    win.do_read()
+    assert win.close() is False  # cancelled, not closed: the thread still runs
+    assert win.isVisible() and win.worker.is_cancelling()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    assert not win.isVisible()  # closed when the thread finished
+
+
+def test_other_port_is_added_and_probed(app, fake_session, monkeypatch):
+    from firestarter.api import ProgrammerInfo
+    from PySide6.QtWidgets import QInputDialog
+
+    from firestarter_ui.app import OTHER_PORT, MainWindow
+
+    fake_session.results["identify"] = ProgrammerInfo.from_identity(
+        "/dev/ttyS5", "3.3.2:uno", "Rev 2.2"
+    )
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (" /dev/ttyS5 ", True))
+    win = MainWindow()
+    win.settings.remove("port")
+    win._refresh_ports()
+    win.port.setCurrentIndex(win.port.findData(OTHER_PORT))
+    win._programmer_picked()
+    _finish_probe(app, win)
+    assert [c[:2] for c in fake_session.calls] == [("identify", "/dev/ttyS5")]
+    assert [win.port.itemText(i) for i in range(win.port.count())] == [
+        "Arduino Uno",
+        "Other port…",
+    ]
+    assert win.current_programmer().port == "/dev/ttyS5"
+    assert win.prog_card.facts()["Hardware"] == "Rev 2.2"
+    win.settings.remove("port")
+    win.close()
+
+
+def test_other_port_cancelled_goes_back(app, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    from firestarter_ui.app import OTHER_PORT, MainWindow
+
+    _bench(monkeypatch)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", False))
+    win = MainWindow()
+    win.settings.remove("port")
+    win._refresh_ports()
+    _finish_probe(app, win)
+    win.port.setCurrentIndex(1)
+    win._programmer_picked()
+    win.port.setCurrentIndex(win.port.findData(OTHER_PORT))
+    win._programmer_picked()
+    assert win.current_programmer().port == "/dev/ttyACM1"
+    win.settings.remove("port")
     win.close()

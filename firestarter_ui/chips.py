@@ -70,10 +70,12 @@ def protocol_name(protocol: int) -> str:
     return " ".join(words)
 
 
-def load_chips() -> list[Chip]:
-    from firestarter.database import EpromDatabase
+def load_chips(db=None) -> list[Chip]:
+    """Every chip row of the database. ``db`` is an ``EpromDatabase``; None loads one."""
+    if db is None:
+        from firestarter.database import EpromDatabase
 
-    db = EpromDatabase()
+        db = EpromDatabase()
     qualified = db.names_needing_qualifier()
     chips: list[Chip] = []
     for manufacturer, rows in db.proms.items():

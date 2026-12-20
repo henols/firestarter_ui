@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from html import escape
+from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
@@ -30,16 +30,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from firestarter_ui import pin_layout, programmers, theme
+from firestarter_ui import pin_layout, programmers, theme, worker
 from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.hexview import CompareView
-from firestarter_ui.runner import Runner, classify
 
 LOG_COLORS = {"error": "#e5484d", "warn": "#f5a524", "ok": "#30a46c", "info": None}
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
+OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
 
 
 class LogPanel(QWidget):
@@ -70,8 +70,7 @@ class LogPanel(QWidget):
         lay.addWidget(self.view)
         self._lines: list[tuple[str, str, str]] = []
 
-    def add(self, text: str, level: str | None = None, stamp: str | None = None) -> None:
-        level = level or classify(text)
+    def add(self, text: str, level: str = "info", stamp: str | None = None) -> None:
         stamp = stamp or time.strftime("%H:%M:%S")
         self._lines.append((stamp, level, text))
         if self._visible(level):
@@ -115,18 +114,16 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Firestarter")
         self.resize(1360, 860)
         self.settings = QSettings("firestarter", "firestarter-gui")
-        self.runner = Runner(self)
-        self.runner.line.connect(self._on_line)
-        self.runner.progress.connect(lambda v: self.progress.setValue(v))
-        self.runner.started.connect(lambda a: self.log.add("$ " + " ".join(a), "info"))
-        self.runner.finished.connect(self._on_finished)
-        self._after: Callable[[], None] | None = None
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="firestarter-gui-")
-        self._file: str | None = None
+        self.worker: worker.OperationWorker | None = None
+        self._on_result: Callable[[Any], None] | None = None
+        self._closing = False
+        self.db: Any = None  # the firestarter EpromDatabase, shared by the chip list and sessions
+        self.chips: list[Chip] = []
         self._chip: Chip | None = None
         self.picker: ChipPicker | None = None
         self.programmers: list[programmers.Programmer] = []
         self.probe_thread: programmers.ProbeThread | None = None
+        self._port_index = -1  # the programmer list entry to go back to from "Other port…"
 
         self._build_actions()
         self._build_ui()
@@ -219,12 +216,12 @@ class MainWindow(QMainWindow):
             self.btns[key] = b
             acts.addWidget(b)
         self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.clicked.connect(self.runner.cancel)
+        self.cancel_btn.clicked.connect(self.cancel_operation)
         self.cancel_btn.hide()
         acts.addWidget(self.cancel_btn)
         acts.addStretch()
         self.force = QCheckBox("Force")
-        self.force.setToolTip("Pass --force: go on even if the chip ID, VPP or VCC check fails")
+        self.force.setToolTip("Go on even if the chip ID, VPP or VCC check fails")
         acts.addWidget(self.force)
         rl.addLayout(acts)
         self.progress = QProgressBar()
@@ -277,7 +274,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
 
     def _load_chips(self) -> None:
-        chips = load_chips()
+        from firestarter.database import EpromDatabase
+
+        self.db = EpromDatabase()
+        self.chips = chips = load_chips(self.db)
         self.picker = ChipPicker(chips, self)
         self.picker.chosen.connect(self.set_chip)
         self.search_btn.setEnabled(True)
@@ -310,7 +310,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Pin layout", f"No pin layout for {chip.part}.")
 
     def _set_enabled(self) -> None:
-        busy = self.runner.busy()
+        busy = self.busy()
         probing = self.probing()  # the probe holds the ports
         have_chip = self.current_chip() is not None
         for key, b in self.btns.items():
@@ -325,6 +325,7 @@ class MainWindow(QMainWindow):
         self.force.setEnabled(not busy)
         self.info_act.setEnabled(have_chip)
         self.cancel_btn.setVisible(busy)
+        self.cancel_btn.setEnabled(self.worker is not None and not self.worker.is_cancelling())
         self.save_act.setEnabled(bool(self.hex.data()))
         for b in self.diff_btns:
             b.setEnabled(self.compare.has_reference())
@@ -355,17 +356,21 @@ class MainWindow(QMainWindow):
 
     def _refresh_ports(self) -> None:
         """Find the boards on USB (no port opened), list them, then probe each one."""
-        if self.probing() or self.runner.busy():
+        if self.probing() or self.busy():
             return
-        keep = self.port.currentData() or self.settings.value("port")
+        current = self.current_programmer()
+        keep = current.port if current else self.settings.value("port")
         self.programmers = programmers.discover()
         self._fill_ports(keep)
         if not self.programmers:
             self.log.add("No programmer found", "warn")
             self._set_enabled()
             return
-        self.log.add(f"Probing {len(self.programmers)} board(s)…", "info")
-        thread = programmers.ProbeThread(self.programmers, self)
+        self._probe(self.programmers)
+
+    def _probe(self, boards: list[programmers.Programmer]) -> None:
+        self.log.add(f"Probing {len(boards)} board(s)…", "info")
+        thread = programmers.ProbeThread(boards, self)
         thread.probed.connect(self._probed)
         thread.finished.connect(self._probe_done)
         self.probe_thread = thread
@@ -378,8 +383,13 @@ class MainWindow(QMainWindow):
         for p in self.programmers:
             self.port.addItem(self._port_text(p), p.port)
             self.port.setItemData(self.port.count() - 1, p.port, Qt.ToolTipRole)
+        self.port.addItem("Other port…", OTHER_PORT)
+        self.port.setItemData(
+            self.port.count() - 1, "Type the name of a serial port to use", Qt.ToolTipRole
+        )
         i = self.port.findData(keep)
         self.port.setCurrentIndex(max(i, 0) if self.programmers else -1)
+        self._port_index = self.port.currentIndex()
         self.port.blockSignals(False)
         self._show_programmer()
 
@@ -420,6 +430,8 @@ class MainWindow(QMainWindow):
             if first is not None:
                 self.port.setCurrentIndex(first)
         self._set_enabled()
+        if self._closing:
+            self.close()
 
     def current_programmer(self) -> programmers.Programmer | None:
         port = self.port.currentData()
@@ -427,15 +439,41 @@ class MainWindow(QMainWindow):
 
     def _programmer_picked(self) -> None:
         port = self.port.currentData()
-        if port:
+        if port == OTHER_PORT:
+            self._other_port()
+        elif port:
+            self._port_index = self.port.currentIndex()
             self.settings.setValue("port", port)
+
+    def _other_port(self) -> None:
+        """Ask for a port that the USB scan did not list, add it, and probe it."""
+        text, ok = QInputDialog.getText(
+            self, "Other port", "Serial port (for example /dev/ttyUSB1 or COM5):"
+        )
+        port = text.strip()
+        if not ok or not port or self.probing() or self.busy():
+            self.port.setCurrentIndex(self._port_index)
+            return
+        if not any(p.port == port for p in self.programmers):
+            self.programmers = programmers.number_duplicates(
+                [*self.programmers, programmers.Programmer(port, port)]
+            )
+            self._fill_ports(port)
+            self._probe([p for p in self.programmers if p.port == port])
+        else:
+            self.port.setCurrentIndex(self.port.findData(port))
+            self._port_index = self.port.currentIndex()
+        self.settings.setValue("port", port)
 
     def _show_programmer(self) -> None:
         p = self.current_programmer()
         if p is None:
             self.prog_card.clear()
             return
-        hw, _, detected = (p.hw_revision or "").partition(", Detected HW: ")
+        hw = p.hw_revision or ""
+        if hw and p.hw_override:
+            hw += " (override)"
+        detected = p.hw_detected or p.hw_revision
         status = programmers.STATUS_TEXT[p.status]
         self.prog_card.set_info(
             p.name,
@@ -444,86 +482,211 @@ class MainWindow(QMainWindow):
                 ("Firmware", p.fw_version or NO_VALUE),
                 ("Board", p.fw_board or NO_VALUE),
                 ("Hardware", hw or NO_VALUE),
-                ("Detected", detected or hw or NO_VALUE),
+                ("Detected", detected or NO_VALUE),
                 ("Status", status),
             ],
         )
         self.prog_card.setToolTip(p.detail)
 
     # ---- running operations ------------------------------------------
-    def run(self, args: list[str], after=None) -> None:
-        port = self.port.currentData()
+    def busy(self) -> bool:
+        return self.worker is not None
+
+    def run(self, name: str, op: worker.Operation, on_result: Callable[[Any], None]) -> None:
+        """Run ``op(session, on_progress, on_notice, cancel)`` on the chosen programmer."""
+        if self.busy() or self.probing():
+            return
+        current = self.current_programmer()
+        port = current.port if current else None
         if port:
             self.settings.setValue("port", port)
         self.progress.setValue(0)
-        self._after = after
-        if self.runner.run(args, port):
-            self.statusBar().showMessage("Working…")
+        self._on_result = on_result
+        w = worker.OperationWorker(name, op, port, self.db, self)
+        w.progress.connect(self.progress.setValue)
+        w.notice.connect(self._op_notice)
+        w.succeeded.connect(self._op_succeeded)
+        w.failed.connect(self._op_failed)
+        w.cancelled.connect(self._op_cancelled)
+        w.finished.connect(self._op_finished)
+        self.worker = w
+        self.log.add(f"{name} on {port or 'the first programmer found'}…", "info")
+        self.statusBar().showMessage("Working…")
+        self._set_enabled()
+        w.start()
+
+    def cancel_operation(self) -> None:
+        if self.worker is not None and not self.worker.is_cancelling():
+            self.worker.cancel()
+            self.log.add("Cancelling…", "warn")
             self._set_enabled()
 
-    def _on_line(self, text: str) -> None:
-        self.log.add(text)
+    def _op_notice(self, level: str, text: str) -> None:
+        self.log.add(text, level)
 
-    def _on_finished(self, code: int, cancelled: bool) -> None:
-        ok = code == 0 and not cancelled
-        self.progress.setValue(100 if ok else 0)
-        self.log.add(
-            "Done" if ok else "Cancelled" if cancelled else f"Failed (exit {code})",
-            "ok" if ok else "error",
-        )
-        self.statusBar().showMessage("Done" if ok else "Failed — see log")
-        after, self._after = self._after, None
-        if ok and after:
-            after()
+    def _op_succeeded(self, result: Any) -> None:
+        self.progress.setValue(100)
+        self.statusBar().showMessage("Done")
+        handler, self._on_result = self._on_result, None
+        if handler is not None:
+            handler(result)
+
+    def _op_failed(self, exc: BaseException) -> None:
+        self.progress.setValue(0)
+        level, text = worker.describe_error(exc)
+        self.log.add(text, level)
+        self.statusBar().showMessage("Refused — see log" if level == "warn" else "Failed — see log")
+
+    def _op_cancelled(self) -> None:
+        self.progress.setValue(0)
+        name = self.worker.name if self.worker else ""
+        partly = " The chip can be partly changed." if name in ("Write", "Erase") else ""
+        self.log.add(f"{name} cancelled.{partly}", "warn")
+        self.statusBar().showMessage("Cancelled")
+
+    def _op_finished(self) -> None:
+        w, self.worker = self.worker, None
+        self._on_result = None
+        if w is not None:
+            w.deleteLater()
         self._set_enabled()
+        if self._closing:
+            self.close()
 
-    def _args(self, *base: str, force_ok=True) -> list[str]:
-        args = list(base)
-        if force_ok and self.force.isChecked():
-            args.append("--force")
-        return args
+    def _log_compare(self, outcome: Any, what: str, jump: bool) -> None:
+        level, lines = worker.describe_compare(outcome, what)
+        for line in lines:
+            self.log.add(line, level)
+        first = worker.first_mismatch(outcome)
+        size = len(self.hex.data())
+        if jump and first is not None and first[0] < size:
+            self.hex.select_range(first[0], min(first[1], size - 1))
 
-    def _staged_file(self) -> str:
-        path = os.path.join(self._tmpdir.name, "buffer.bin")
-        with open(path, "wb") as fh:
-            fh.write(self.hex.data())
-        return path
+    def _chip_and_force(self) -> tuple[Chip, bool]:
+        chip = self.current_chip()
+        assert chip is not None  # the buttons are disabled without a chip
+        return chip, self.force.isChecked()
 
     def do_read(self) -> None:
-        chip = self.current_chip()
-        out = os.path.join(self._tmpdir.name, "read.bin")
-        if os.path.exists(out):
-            os.remove(out)
-        self.run(
-            self._args("read", chip.cli_name, out),
-            after=lambda: self._loaded(out, f"{chip.part} (read)"),
-        )
+        chip, force = self._chip_and_force()
+
+        def op(s, progress, notice, cancel):
+            return s.read(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+
+        def done(data: bytes) -> None:
+            self._set_buffer(data, f"{chip.part} (read)")
+            self.log.add(f"Read {len(data):,} bytes from {chip.part}", "ok")
+
+        self.run("Read", op, done)
 
     def do_write(self) -> None:
-        chip = self.current_chip()
-        n = len(self.hex.data())
+        chip, force = self._chip_and_force()
+        data = bytes(self.hex.data())
         if (
             QMessageBox.question(
                 self,
                 "Write chip",
-                f"Write {n} bytes to {chip.part}?\nThe chip contents will be overwritten.",
+                f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten.",
             )
             != QMessageBox.Yes
         ):
             return
-        self.run(self._args("write", chip.cli_name, self._staged_file(), "--verify"))
+
+        def op(s, progress, notice, cancel):
+            return s.write(
+                chip.cli_name,
+                data,
+                verify=True,
+                full=True,
+                force=force,
+                on_progress=progress,
+                on_notice=notice,
+                cancel=cancel,
+            )
+
+        def done(result: Any) -> None:
+            timing = f" ({result.timing})" if result.timing else ""
+            self.log.add(f"Wrote {len(data):,} bytes to {chip.part}{timing}", "ok")
+            if result.verify is not None:
+                self._log_compare(result.verify, "Verify", jump=True)
+
+        self.run("Write", op, done)
 
     def do_verify(self) -> None:
-        self.run(self._args("verify", self.current_chip().cli_name, self._staged_file()))
+        chip, force = self._chip_and_force()
+        data = bytes(self.hex.data())
+
+        def op(s, progress, notice, cancel):
+            return s.verify(
+                chip.cli_name, data, full=True, force=force, on_progress=progress, cancel=cancel
+            )
+
+        self.run("Verify", op, lambda outcome: self._log_compare(outcome, "Verify", jump=True))
 
     def do_blank(self) -> None:
-        self.run(self._args("blank", self.current_chip().cli_name))
+        chip, force = self._chip_and_force()
+
+        def op(s, progress, notice, cancel):
+            return s.blank_check(
+                chip.cli_name, full=True, force=force, on_progress=progress, cancel=cancel
+            )
+
+        self.run(
+            "Blank check", op, lambda outcome: self._log_compare(outcome, "Blank check", False)
+        )
 
     def do_id(self) -> None:
-        self.run(self._args("id", self.current_chip().cli_name))
+        chip, force = self._chip_and_force()
+
+        def op(s, progress, notice, cancel):
+            return s.chip_id(chip.cli_name, force=force)
+
+        self.run("Chip ID", op, lambda result: self._id_done(chip, result))
+
+    def _id_done(self, chip: Chip, result: Any) -> None:
+        def hex_id(value: int | None) -> str:
+            return NO_VALUE if value is None else f"0x{value:X}"
+
+        if result.match:
+            self.log.add(f"Chip ID of {chip.part} is OK ({hex_id(result.expected)})", "ok")
+            return
+        self.log.add(
+            f"Chip ID mismatch: {chip.part} has {hex_id(result.expected)}, "
+            f"the chip sent {hex_id(result.detected)}",
+            "error",
+        )
+        found = self._candidate_chips(result.candidates)
+        if not found:
+            self.log.add("No chip in the database has that ID", "warn")
+            return
+        self.log.add("Chips with that ID: " + ", ".join(c.cli_name for c in found), "warn")
+        names = [f"{c.part} — {c.manufacturer}" for c in found]
+        name, ok = QInputDialog.getItem(
+            self,
+            "Chip ID mismatch",
+            f"The chip sent ID {hex_id(result.detected)}. Select one of these chips?",
+            names,
+            0,
+            False,
+        )
+        if ok:
+            self.set_chip(found[names.index(name)])
+
+    def _candidate_chips(self, candidates: list[Any]) -> list[Chip]:
+        """The chips of the chip list that the ``ChipIdResult`` candidates name."""
+        found: list[Chip] = []
+        for row in candidates:
+            for c in self.chips:
+                if (
+                    c.aliases == row.get("name")
+                    and c.manufacturer == row.get("manufacturer")
+                    and c not in found
+                ):
+                    found.append(c)
+        return found
 
     def do_erase(self) -> None:
-        chip = self.current_chip()
+        chip, force = self._chip_and_force()
         if (
             QMessageBox.warning(
                 self,
@@ -535,15 +698,19 @@ class MainWindow(QMainWindow):
             != QMessageBox.Yes
         ):
             return
-        self.run(self._args("erase", chip.cli_name))
+
+        def op(s, progress, notice, cancel):
+            return s.erase(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+
+        def done(result: Any) -> None:
+            self.log.add(f"Erased {chip.part}", "ok")
+            if result.blank is not None:
+                self._log_compare(result.blank, "Blank check", jump=False)
+
+        self.run("Erase", op, done)
 
     # ---- binary handling ---------------------------------------------
-    def _loaded(self, path: str, label: str) -> None:
-        if not os.path.exists(path):
-            self.log.add("No data file was produced", "error")
-            return
-        with open(path, "rb") as fh:
-            data = fh.read()
+    def _set_buffer(self, data: bytes, label: str) -> None:
         self.hex.set_data(data)
         self.compare.buffer_changed(label)
         self.file_label.setText(f"{label} · {len(data):,} bytes")
@@ -558,7 +725,8 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.settings.setValue("dir", os.path.dirname(path))
-            self._loaded(path, os.path.basename(path))
+            with open(path, "rb") as fh:
+                self._set_buffer(fh.read(), os.path.basename(path))
             self.log.add(f"Opened {path}", "info")
 
     def save_file(self) -> None:
@@ -631,12 +799,21 @@ class MainWindow(QMainWindow):
         theme.apply(QApplication.instance(), name)  # type: ignore[arg-type]
 
     def closeEvent(self, e) -> None:  # noqa: N802
+        """Close only when no thread runs: a running operation is cancelled first.
+
+        The cancel takes effect at the next progress step, and the session then closes the
+        link. The window closes when the thread finishes (``_op_finished`` / ``_probe_done``).
+        """
+        if self.worker is None and self.probe_thread is None:
+            super().closeEvent(e)
+            return
+        e.ignore()
+        if not self._closing:
+            self._closing = True
+            self.statusBar().showMessage("Closing: waiting for the programmer…")
         if self.probe_thread is not None:
             self.probe_thread.requestInterruption()
-            self.probe_thread.wait(10000)  # one port probe takes about 3 s
-        self.runner.cancel()
-        self._tmpdir.cleanup()
-        super().closeEvent(e)
+        self.cancel_operation()
 
 
 def main() -> int:

@@ -2,13 +2,22 @@
 
 PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`firestarter_app`).
 
-- Run the chip operations (read, write, verify, blank check, chip ID, erase) through the CLI
-  (`runner.py`). Many of their safety checks exist only in the CLI command handlers
-  (`firestarter_app/firestarter/cli_handlers.py`); calling the package for them skips the checks.
-  They move to the package when those checks become common code in `firestarter_app`.
-- The programmer list and probe (`programmers.py`) use the package directly: `usb_boards` (opens no
-  port) and `HardwareManager.read_programmer_identity()`, a read-only identity query. The probe sets
-  the port with `persist=False`, so it probes only that port and never writes `config.json`.
+- The UI is a wrapper around `firestarter.api`. Every operation calls a `Session` method: no
+  subprocess, no CLI arguments, and no reading of the package log.
+  - Chip operations (`worker.py`): an `OperationWorker` (QThread) makes `Session(port, db=...)`,
+    calls the method, and sends `Progress`, `Notice` and the typed result or exception to the
+    window as signals. Cancel sets the `threading.Event` the method takes.
+  - Show a failure from its exception type (`worker.describe_error`), never from its text. The
+    safety checks are in the package (`firestarter.api.checks`); the UI adds none of its own.
+  - Connect a worker signal to a bound method of a QObject in the GUI thread, not to a lambda, so
+    Qt queues the call to the GUI thread.
+  - The programmer list and probe (`programmers.py`): `api.list_boards()` (opens no port) and
+    `Session(port).identify()`, a read-only identity query. A `Session` with a port uses only that
+    port and never writes `config.json`.
+  - Tests replace `worker.make_session` with `FakeSession` (`tests/conftest.py`), so no test opens a
+    port. A new `Session` method that the UI calls needs a method in `FakeSession`.
+- A feature the UI needs that the API does not have goes into `firestarter_app` (`firestarter.api`)
+  first. Do not work around it in the UI.
 - The app is released before the UI. Do not add fallbacks for an older CLI: raise the pin instead.
 - The chip list comes from `firestarter.database.EpromDatabase`.
 - CI runs `ruff check`, `ruff format --check` and `mypy` on Python 3.11, `pytest` on Python
