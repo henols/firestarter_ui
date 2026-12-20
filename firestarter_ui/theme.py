@@ -83,6 +83,15 @@ def apply(app: QApplication, name: str) -> None:
             background: {t["card"]}; border: 1px solid {t["border"]}; border-radius: 10px;
         }}
         QLabel#muted {{ color: {t["muted"]}; }}
+        QCheckBox {{ spacing: 6px; }}
+        QCheckBox:checked {{ color: {ACCENT}; font-weight: 600; }}
+        QCheckBox::indicator {{
+            width: 14px; height: 14px; border-radius: 3px;
+            border: 1px solid {t["muted"]}; background: {t["base"]};
+        }}
+        QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+        QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+        QCheckBox::indicator:disabled {{ border-color: {t["border"]}; }}
         QLabel#title {{ font-size: 20px; font-weight: 700; }}
         QLabel#badge {{
             background: {t["alt"]}; border: 1px solid {t["border"]};

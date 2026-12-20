@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import (
@@ -11,7 +12,7 @@ from PySide6.QtCore import (
     Qt,
 )
 
-COLUMNS = ("Part", "Manufacturer", "Type", "Size", "Pins", "VPP")
+COLUMNS = ("Part", "Manufacturer", "Type", "Size", "Pins")
 ALL = "All"
 
 
@@ -37,6 +38,36 @@ def format_size(size: int) -> str:
     if size >= 1024 and size % 1024 == 0:
         return f"{size // 1024} KiB"
     return f"{size} B"
+
+
+_KEEP_UPPER = {"EPROM", "EEPROM", "SRAM", "NOR", "NVRAM"}
+_PROPER = {"INTEL"}
+
+
+def protocol_name(protocol: int) -> str:
+    """Return a readable protocol name, e.g. 0x07 -> "EPROM 28-pin".
+
+    The names come from the CLI's generated protocol table. A CLI without the table, or a
+    protocol not in it, gives the number.
+    """
+    try:
+        from firestarter.protocols import PROTOCOLS
+    except ImportError:
+        return f"0x{protocol:02X}"
+    entry = PROTOCOLS.get(protocol)
+    if entry is None:
+        return f"0x{protocol:02X}"
+    words = []
+    for i, word in enumerate(entry[0].removeprefix("PROTO_").split("_")):
+        if m := re.fullmatch(r"(\d+)PIN", word):
+            words.append(f"{m[1]}-pin")
+        elif word in _KEEP_UPPER or any(ch.isdigit() for ch in word):
+            words.append(word)
+        elif word in _PROPER or i == 0:
+            words.append(word.capitalize())
+        else:
+            words.append(word.lower())
+    return " ".join(words)
 
 
 def load_chips() -> list[Chip]:
@@ -104,7 +135,6 @@ class ChipModel(QAbstractTableModel):
                 chip.kind,
                 format_size(chip.size),
                 str(chip.pins),
-                f"{chip.vpp_mv / 1000:g} V" if chip.vpp_mv else "-",
             )[col]
         if role == Qt.UserRole:  # sort key
             return (
@@ -113,9 +143,8 @@ class ChipModel(QAbstractTableModel):
                 chip.kind,
                 chip.size,
                 chip.pins,
-                chip.vpp_mv,
             )[col]
-        if role == Qt.TextAlignmentRole and col in (3, 4, 5):
+        if role == Qt.TextAlignmentRole and col in (3, 4):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         return None
 
