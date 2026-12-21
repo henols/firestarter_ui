@@ -67,7 +67,7 @@ def test_real_database_w27c512():
     m = pinout_model(info)
     assert m["pin_count"] == 28
     assert m["left"][0] == (1, "A15")
-    assert dict(m["right"])[22] == "VPP"
+    assert dict(m["right"])[22] == "OE/VPP"
     assert dict(info_rows(info))["Chip ID"] == "0xda08"
     assert [b["revision"] for b in jumper_models(info)]
     assert get_eprom_info(db, "no-such-chip") is None
