@@ -59,7 +59,7 @@ jobs:
           with open("pyproject.toml", "rb") as f:
               deps = tomllib.load(f)["project"]["dependencies"]
           for dep in deps:
-              m = re.fullmatch(r"firestarter\s*>=\s*(\d+)\.(\d+)\.\d+\s*,.*", dep)
+              m = re.fullmatch(r"firestarter\s*>=\s*(\d+)\.(\d+)\.\d+(?:(?:a|b|rc)\d+)?\s*,.*", dep)
               if m:
                   print(f"{m.group(1)}.{m.group(2)}")
           EOF

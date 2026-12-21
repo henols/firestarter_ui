@@ -40,6 +40,6 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
 
 The UI shares the `X.Y` line with `firestarter_app` and `firestarter_fw` (now 3.3). The tag is the
 version: `setuptools-scm` reads it, and no file holds it. `pyproject.toml` pins
-`firestarter>=3.3.1,<3.4` (3.3.1 is the first stable CLI with `firestarter.usb_boards`). When the
+`firestarter>=3.3.1b15,<3.4` (3.3.1b15 is the first CLI with `firestarter.api`). When the
 app and firmware start a new line, change the pin and tag the UI `X.Y.0b1` in the same step. Never tag a UI version below the line of the CLI that it needs.
 `release.yml` stops a tag whose `X.Y` is not the line of the `firestarter>=X.Y.Z` pin.
