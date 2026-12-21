@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
         acts = QHBoxLayout()
         self.btns: dict[str, QPushButton] = {}
         for key, label, name in [
-            ("read", "Read chip", "primary"),
+            ("read", "Read chip", ""),
             ("write", "Write to chip", ""),
             ("verify", "Verify", ""),
             ("blank", "Blank check", ""),

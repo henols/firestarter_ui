@@ -61,10 +61,6 @@ def apply(app: QApplication, name: str) -> None:
         }}
         QPushButton:hover, QToolButton:hover {{ border-color: {ACCENT}; }}
         QPushButton:disabled, QToolButton:disabled {{ color: {t["muted"]}; }}
-        QPushButton#primary {{
-            background: {ACCENT}; border-color: {ACCENT}; color: white; font-weight: 600;
-        }}
-        QPushButton#primary:disabled {{ background: {t["border"]}; border-color: {t["border"]}; }}
         QPushButton#danger:hover {{ border-color: #e5484d; color: #e5484d; }}
         QTableView {{
             background: {t["base"]}; alternate-background-color: {t["alt"]};
