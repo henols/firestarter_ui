@@ -20,11 +20,14 @@ def app():
 
 def test_the_view_draws_each_header_with_its_instruction_and_notes(app):
     view = JumperView()
-    view.set_settings(jumper_settings("Rev 1", "AM2716"))
+    settings = jumper_settings("Rev 1", "AM2716")
+    view.set_settings(settings)
     assert not view.isHidden()
     assert [d.header.name for d in view.drawings] == ["JP2", "JP1", "JP3"]
     assert view.instructions() == ["Does not matter.", "Bridge B to 5V.", "Does not matter."]
-    assert "Adapter required." in [w.text() for w in view.findChildren(QLabel)]
+    assert settings.notes
+    labels = [w.text() for w in view.findChildren(QLabel)]
+    assert all(note in labels for note in settings.notes)
     view.grab()  # paints without an error
 
 
