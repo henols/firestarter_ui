@@ -24,6 +24,12 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
   - The shield jumpers in the programmer panel (`jumper_view.py`) come from
     `api.jumper_settings(revision, chip)`: the revision in use picks the headers, the chip sets
     the jumpers. The UI only draws them.
+  - Board settings (`board_settings.py`) shows `Session.hardware_config()` and writes with
+    `set_hardware_config`, `calibrate` and `reset_calibration`. The window runs each access in
+    its worker (`MainWindow.run(..., with_chip=False, on_done=...)`). A new revision override
+    probes the programmer again, so the panel and the jumpers follow it. Its results open a
+    result dialog only when they are not OK; an OK result goes to the log and the status bar.
+    OK writes the changes and closes the dialog when the board has stored them.
   - The Log panel (`log_panel.py`) collapses to its bar (Ctrl+L) and keeps its state in
     QSettings. Collapsed, the bar shows the last warning or error. The levels are Debug, Info
     (the default), Warning and Error. Debug attaches `api.capture_log` (each `LogLine` reaches
@@ -48,7 +54,7 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
 
 The UI shares the `X.Y` line with `firestarter_app` and `firestarter_fw` (now 3.3). The tag is the
 version: `setuptools-scm` reads it, and no file holds it. `pyproject.toml` pins
-`firestarter>=3.3.1b16,<3.4` (3.3.1b16 adds `jumper_settings`, `capture_log` and
-`Session(verbose)`; 3.3.1b15 was the first CLI with `firestarter.api`). When the
+`firestarter>=3.3.2b1,<3.4` (3.3.2b1 adds `hardware_config`; 3.3.1b15 was the first CLI with
+`firestarter.api`). When the
 app and firmware start a new line, change the pin and tag the UI `X.Y.0b1` in the same step. Never tag a UI version below the line of the CLI that it needs.
 `release.yml` stops a tag whose `X.Y` is not the line of the `firestarter>=X.Y.Z` pin.

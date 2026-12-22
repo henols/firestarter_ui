@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from firestarter_ui import dialogs, pin_layout, programmers, results, theme, worker
+from firestarter_ui.board_settings import BoardSettingsDialog
 from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
@@ -38,7 +39,7 @@ from firestarter_ui.result_dialog import ResultDialog
 
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
-Builder = Callable[[results.Run, Any], results.Result]
+Builder = Callable[[results.Run, Any], results.Result | None]  # None: no result dialog
 OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
 
 
@@ -52,6 +53,9 @@ class MainWindow(QMainWindow):
         self._build: Builder | None = None
         self._run: results.Run | None = None
         self._notices: list[tuple[str, str]] = []
+        self._on_done: Callable[[bool], None] | None = None  # called when the operation ends
+        self._op_ok = False
+        self.board_dialog: BoardSettingsDialog | None = None
         self._started = 0.0
         self.result_dialog: ResultDialog | None = None
         self._closing = False
@@ -101,6 +105,8 @@ class MainWindow(QMainWindow):
         t = self.menuBar().addMenu("&Tools")
         self.info_act = act("Pin layout…", self.show_pin_layout, "Ctrl+I")
         t.addAction(self.info_act)
+        self.board_act = act("Board settings…", self.open_board_settings)
+        t.addAction(self.board_act)
         t.addAction(act("Compare with file…", self.compare_file))
         t.addAction(act("Clear comparison", lambda: self.compare.set_reference(None)))
 
@@ -133,6 +139,12 @@ class MainWindow(QMainWindow):
         self.prog_card = InfoCard(NO_PROGRAMMER_HINT, "No programmer found", columns=5)
         self.jumpers = JumperView()
         self.prog_card.head.addWidget(self.jumpers, 0, Qt.AlignVCenter)
+        self.board_btn = QPushButton("Board settings…")
+        self.board_btn.setToolTip(
+            "Show and change what the board stores: revision, R1/R2, reference"
+        )
+        self.board_btn.clicked.connect(self.open_board_settings)
+        self.prog_card.head.addWidget(self.board_btn, 0, Qt.AlignVCenter)
         rl.addWidget(self.prog_card)
 
         self.card = ChipCard(NO_CHIP_HINT, columns=5)
@@ -283,6 +295,9 @@ class MainWindow(QMainWindow):
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
         self.info_act.setEnabled(have_chip)
+        board = self._board_ready()
+        self.board_btn.setEnabled(board)
+        self.board_act.setEnabled(board)
         self.cancel_btn.setVisible(busy)
         self.cancel_btn.setEnabled(self.worker is not None and not self.worker.is_cancelling())
         self.save_act.setEnabled(bool(self.hex.data()))
@@ -512,23 +527,34 @@ class MainWindow(QMainWindow):
     def busy(self) -> bool:
         return self.worker is not None
 
-    def run(self, name: str, op: worker.Operation, build: Builder) -> None:
+    def run(
+        self,
+        name: str,
+        op: worker.Operation,
+        build: Builder,
+        *,
+        with_chip: bool = True,
+        on_done: Callable[[bool], None] | None = None,
+    ) -> bool:
         """Run ``op(session, on_progress, on_notice, cancel)`` on the chosen programmer.
 
         ``build(run, value)`` turns the value the operation returns into the ``Result`` that
-        is shown.
+        is shown (None shows none). ``on_done(ok)`` is called when the operation has ended.
+        Returns False when another operation or the probe holds the port.
         """
         if self.busy() or self.probing():
-            return
+            return False
         current = self.current_programmer()
         port = current.port if current else None
         if port:
             self.settings.setValue("port", port)
         self.progress.setValue(0)
         self._build = build
+        self._on_done = on_done
+        self._op_ok = False
         self._run = results.Run(
             name,
-            self.current_chip(),
+            self.current_chip() if with_chip else None,
             f"{current.name} ({port})" if current and port else "the first programmer found",
         )
         self._notices = []
@@ -545,6 +571,7 @@ class MainWindow(QMainWindow):
         self._set_enabled()
         self._started = time.monotonic()
         w.start()
+        return True
 
     def cancel_operation(self) -> None:
         if self.worker is not None and not self.worker.is_cancelling():
@@ -567,8 +594,11 @@ class MainWindow(QMainWindow):
     def _op_succeeded(self, value: Any) -> None:
         self.progress.setValue(100)
         build, self._build = self._build, None
+        self._op_ok = True
         if build is not None:
-            self.show_result(build(self._finished_run(), value))
+            result = build(self._finished_run(), value)
+            if result is not None:
+                self.show_result(result)
 
     def _op_failed(self, exc: BaseException) -> None:
         self.progress.setValue(0)
@@ -584,22 +614,32 @@ class MainWindow(QMainWindow):
         if w is not None:
             w.deleteLater()
         self._set_enabled()
+        done, self._on_done = self._on_done, None
+        if done is not None:
+            done(self._op_ok)
         if self._closing:
             self.close()
 
     # ---- results -------------------------------------------------------
-    def show_result(self, result: results.Result) -> None:
-        """Log the result, show it in the status bar, and open the result dialog."""
+    def log_result(self, result: results.Result) -> None:
+        """Log the result and show its headline in the status bar."""
         self.log.add(f"{result.title}: {result.summary()}", result.level)
         for line in result.details:
             if line:
                 self.log.add(line, result.level)
         self.statusBar().showMessage(f"{result.title}: {result.headline}")
+
+    def show_result(self, result: results.Result) -> None:
+        """Log the result, show it in the status bar, and open the result dialog."""
+        self.log_result(result)
         if self.result_dialog is not None:
             self.result_dialog.close()
             self.result_dialog.deleteLater()
         self.result_dialog = ResultDialog(
-            result, self, on_goto=self.show_range, on_select=self.set_chip
+            result,
+            self.board_dialog or self,  # over the board settings while they are open
+            on_goto=self.show_range,
+            on_select=self.set_chip,
         )
         if not self._closing:
             self.result_dialog.open()
@@ -609,6 +649,127 @@ class MainWindow(QMainWindow):
         size = len(self.hex.data())
         if start < size:
             self.hex.select_range(start, min(end, size - 1))
+
+    # ---- board settings ------------------------------------------------
+    def _board_ready(self) -> bool:
+        """A programmer with Firestarter firmware is chosen, and nothing holds its port."""
+        p = self.current_programmer()
+        return p is not None and p.is_programmer and not self.busy() and not self.probing()
+
+    def open_board_settings(self) -> None:
+        p = self.current_programmer()
+        if p is None or not self._board_ready():
+            return
+        detected = p.hw_detected if p.hw_override else p.hw_revision
+        d = BoardSettingsDialog(p.name, detected, self)
+        d.apply_requested.connect(self._board_apply)
+        d.calibrate_requested.connect(self._board_calibrate)
+        d.reset_requested.connect(self._board_reset)
+        d.finished.connect(self._board_closed)
+        self.board_dialog = d
+        d.open()
+        self._board_run(lambda s, *_: s.hardware_config(), self._board_loaded, "Reading…")
+
+    def _board_closed(self) -> None:
+        d, self.board_dialog = self.board_dialog, None
+        if d is not None:
+            d.deleteLater()
+
+    def _board_run(
+        self,
+        op: worker.Operation,
+        build: Builder,
+        text: str,
+        after: Callable[[], None] | None = None,
+    ) -> None:
+        """Run one board access for the dialog; ``after`` runs when it succeeded."""
+
+        def done(ok: bool) -> None:
+            if self.board_dialog is not None:
+                self.board_dialog.set_busy(False, "" if ok else "The last access failed.")
+            if ok and after is not None:
+                after()
+
+        if self.run("Board settings", op, build, with_chip=False, on_done=done):
+            if self.board_dialog is not None:
+                self.board_dialog.set_busy(True, text)
+
+    def _board_loaded(self, run: results.Run, config: Any) -> None:
+        if self.board_dialog is not None:
+            self.board_dialog.load(config)
+        cal = config.calibration
+        self.log.add(
+            f"Board settings: override {results.override_text(config)}, "
+            f"R1 {results.ohm(cal.r1)}, R2 {results.ohm(cal.r2)}, "
+            f"reference {results.reference_text(cal)}",
+            "info",
+        )
+
+    def _problems_only(self, result: results.Result) -> results.Result | None:
+        """A board settings result opens a dialog only when it is not OK; else it is logged."""
+        if result.level == results.OK:
+            self.log_result(result)
+            return None
+        return result
+
+    def _board_apply(self, changed: dict[str, int], close: bool) -> None:
+        before = self.board_dialog.config if self.board_dialog else None
+        if before is None:
+            return
+        stored = False
+
+        def op(session: Any, *_: Any) -> Any:
+            session.set_hardware_config(**changed)
+            return session.hardware_config()
+
+        def build(run: results.Run, after: Any) -> results.Result | None:
+            nonlocal stored
+            if self.board_dialog is not None:
+                self.board_dialog.load(after)
+            result = results.board_settings_result(run, before, after, changed)
+            stored = result.level == results.OK
+            return self._problems_only(result)
+
+        def after() -> None:
+            if "revision" in changed:  # the revision in use changed: the panel and the jumpers
+                self._reprobe()
+            if close and stored and self.board_dialog is not None:
+                self.board_dialog.accept()
+
+        self._board_run(op, build, "Writing…", after)
+
+    def _board_calibrate(self, volts: float) -> None:
+        def op(session: Any, *_: Any) -> Any:
+            return session.calibrate(volts), session.hardware_config()
+
+        self._board_run(op, self._board_calibrated, "Calibrating…")
+
+    def _board_reset(self) -> None:
+        from firestarter.api import BANDGAP_NOMINAL_MV
+
+        if not dialogs.confirm(
+            self.board_dialog or self,
+            "Reset the voltage reference",
+            f"Restore the nominal {BANDGAP_NOMINAL_MV} mV reference? "
+            "The calibration of this board is lost.",
+        ):
+            return
+
+        def op(session: Any, _progress: Any, on_notice: Any, _cancel: Any) -> Any:
+            return session.reset_calibration(on_notice=on_notice), session.hardware_config()
+
+        self._board_run(op, self._board_calibrated, "Resetting…")
+
+    def _board_calibrated(self, run: results.Run, value: Any) -> results.Result | None:
+        change, config = value
+        if self.board_dialog is not None:
+            self.board_dialog.load(config)
+        return self._problems_only(results.calibration_result(run, change))
+
+    def _reprobe(self) -> None:
+        p = self.current_programmer()
+        if p is not None and not self.probing():
+            self._probe([p])
 
     def _chip_and_force(self) -> tuple[Chip, bool]:
         chip = self.current_chip()

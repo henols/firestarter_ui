@@ -183,3 +183,62 @@ def test_compare_file():
     assert same.level == OK
     diff = results.compare_file_result("a.bin", 4, 4, [2, 3])
     assert (diff.level, diff.first_range) == (WARN, (2, 2))
+
+
+# ---- board settings ----
+
+
+def _config(override=None, r1=270000, r2=44000, bandgap_mv=1100, bandgap_adc=225):
+    from firestarter.api import Calibration, HardwareConfig
+
+    return HardwareConfig(override, Calibration(r1, r2, bandgap_mv, bandgap_adc))
+
+
+BOARD_RUN = Run("Board settings", None, "Arduino Uno (/dev/ttyACM0)")
+
+
+def test_board_settings_stored_lists_the_changes():
+    r = results.board_settings_result(
+        BOARD_RUN, _config(), _config(override=4, r1=280000), {"revision": 4, "r1": 280000}
+    )
+    assert r.level == OK and r.headline == "Board settings stored"
+    assert r.subtitle == ""  # no chip, no programmer, no port in the dialog
+    assert dict(r.facts) == {
+        "Revision override": "None (the detected revision) → Rev 2.2",
+        "R1": "270,000 Ω → 280,000 Ω",
+    }
+
+
+def test_removing_the_override_is_stored():
+    r = results.board_settings_result(BOARD_RUN, _config(override=3), _config(), {"revision": -1})
+    assert r.level == OK
+    assert dict(r.facts) == {"Revision override": "Rev 2.1 → None (the detected revision)"}
+
+
+def test_a_value_the_board_did_not_store_is_an_error():
+    r = results.board_settings_result(BOARD_RUN, _config(), _config(), {"r2": 50000})
+    assert r.level == ERROR and "R2" in r.details[0]
+
+
+def test_calibration_result_shows_the_reference_change():
+    from firestarter.api import CalibrationChange
+
+    change = CalibrationChange(_config().calibration, _config(bandgap_mv=1118).calibration, 1118)
+    r = results.calibration_result(BOARD_RUN, change)
+    assert r.level == OK and r.headline == "Voltage reference calibrated"
+    assert dict(r.facts) == {"Reference": "1100 mV → 1118 mV", "Readings were off by": "-1.6%"}
+
+
+def test_reset_result_names_the_nominal_reference():
+    from firestarter.api import CalibrationChange
+
+    change = CalibrationChange(_config(bandgap_mv=1083).calibration, None, 1100)
+    r = results.calibration_result(BOARD_RUN, change)
+    assert r.headline == "Voltage reference reset to nominal"
+    assert dict(r.facts) == {"Reference": "1083 mV → 1100 mV"}
+
+
+def test_reference_text():
+    assert results.reference_text(_config().calibration) == "1100 mV (nominal)"
+    assert results.reference_text(_config(bandgap_mv=1083).calibration) == "1083 mV"
+    assert "fixed" in results.reference_text(_config(bandgap_adc=0).calibration)
