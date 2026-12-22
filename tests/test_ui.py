@@ -408,6 +408,8 @@ def test_programmer_list_names_numbers_and_marks(app, monkeypatch):
     assert win.prog_card.facts()["Status"] == "Probing…"
     _finish_probe(app, win)
     items = [win.port.itemText(i) for i in range(win.port.count())]
+    tips = [win.port.itemData(i, Qt.ToolTipRole) or "" for i in range(win.port.count())]
+    assert not any("/dev/" in t for t in items + tips)  # the list never shows a port
     assert items == [
         "Arduino Uno 1",
         "Arduino Uno 2",
@@ -712,6 +714,27 @@ def test_other_port_is_added_and_probed(app, fake_session, monkeypatch):
     ]
     assert win.current_programmer().port == "/dev/ttyS5"
     assert win.prog_card.facts()["Hardware"] == "Rev 2.2"
+    win.settings.remove("port")
+    win.close()
+
+
+def test_an_other_port_without_firmware_is_not_named_by_its_port(app, monkeypatch, fake_session):
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import OTHER_PORT, MainWindow
+
+    fake_session.raises["identify"] = OSError("no answer")  # the typed port has no firmware
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("/dev/ttyS5", True))
+    win = MainWindow()
+    win.settings.remove("port")
+    win._refresh_ports()
+    win.port.setCurrentIndex(win.port.findData(OTHER_PORT))
+    win._programmer_picked()
+    _finish_probe(app, win)
+    assert [win.port.itemText(i) for i in range(win.port.count())] == [
+        "Serial port — no Firestarter firmware",
+        "Other port…",
+    ]
+    assert win.current_programmer().port == "/dev/ttyS5"
     win.settings.remove("port")
     win.close()
 

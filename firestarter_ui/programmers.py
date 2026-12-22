@@ -85,6 +85,9 @@ def where(p: Programmer) -> str:
     return "PY32 ROM loader (USB)" if p.is_loader else p.port
 
 
+OTHER_PORT_NAME = "Serial port"  # a typed-in port until its board names itself
+
+
 def split_identity(identity: str | None) -> tuple[str | None, str | None]:
     """Split ``"<version>:<board>[:...]"`` into version and board."""
     if not identity or ":" not in identity:
