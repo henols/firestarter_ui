@@ -387,8 +387,7 @@ class MainWindow(QMainWindow):
         self.port.blockSignals(True)
         self.port.clear()
         for p in self.programmers:
-            self.port.addItem(self._port_text(p), p.port)
-            self.port.setItemData(self.port.count() - 1, p.port, Qt.ToolTipRole)
+            self.port.addItem(self._port_text(p), p.port)  # the port shows in the panel only
         self.port.addItem("Other port…", OTHER_PORT)
         self.port.setItemData(
             self.port.count() - 1, "Type the name of a serial port to use", Qt.ToolTipRole
@@ -466,7 +465,7 @@ class MainWindow(QMainWindow):
             return
         if not any(p.port == port for p in self.programmers):
             self.programmers = programmers.number_duplicates(
-                [*self.programmers, programmers.Programmer(port, port)]
+                [*self.programmers, programmers.Programmer(port, programmers.OTHER_PORT_NAME)]
             )
             self._fill_ports(port)
             self._probe([p for p in self.programmers if p.port == port])
