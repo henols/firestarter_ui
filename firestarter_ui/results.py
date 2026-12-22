@@ -315,6 +315,36 @@ def calibration_result(run: Run, change: Any) -> Result:
     return _finish(run, OK, headline, facts)
 
 
+# ---- firmware --------------------------------------------------------------------
+
+
+def firmware_result(run: Run, update: Any) -> Result:
+    """What ``Session.update_firmware`` did (a ``FirmwareUpdate``)."""
+    facts = []
+    if update.board:
+        facts.append(("Board", update.board))
+    before = update.current_version or "none"
+    outcome = update.outcome
+    if outcome == "installed":
+        facts += [("Before", before), ("Installed", update.latest_version or "–")]
+        return _finish(run, OK, f"Firmware {update.latest_version or ''} installed".strip(), facts)
+    if outcome == "up-to-date":
+        facts.append(("Installed", before))
+        return _finish(run, OK, "The firmware is already this version", facts)
+    if outcome == "available":
+        facts.append(("Release", update.latest_version or "–"))
+        details = [update.message] if update.message else []
+        return _finish(run, WARN, "Put the board in its loader first", facts, details)
+    if outcome == "declined":
+        details = ["A question was answered no, so nothing was installed."]
+        return _finish(run, WARN, "Nothing installed", facts, details)
+    details = [update.message] if update.message else []
+    if outcome == "checked":
+        facts.append(("Installed", before))
+        return _finish(run, OK, "Nothing to install", facts, details)
+    return _finish(run, ERROR, "The firmware was not installed", facts, details)  # "failed"
+
+
 # ---- failures ----------------------------------------------------------------
 
 

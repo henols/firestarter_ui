@@ -57,11 +57,18 @@ def test_discover_lists_usb_boards_only_sorted_and_named(monkeypatch):
         ],
     )
     ps = programmers.discover()
-    assert [p.port for p in ps] == ["/dev/ttyACM1", "/dev/ttyACM2"]
+    assert [p.port for p in ps] == ["/dev/ttyACM1", "/dev/ttyACM2", programmers.LOADER_PORT]
     assert ps[0].usb_name == "Firestarter PY32F071"
     assert (ps[0].fw_version, ps[0].fw_board) == ("3.3.2b8", "micropetal")
     assert ps[1].serial == "55A"
-    assert all(p.status == programmers.PROBING for p in ps)
+    assert [p.usb_kind for p in ps] == ["firestarter", "uno", "py32-loader"]
+    assert all(p.status == programmers.PROBING for p in ps[:2])
+    loader = ps[2]  # a board in its ROM loader: listed, never a port
+    assert loader.is_loader and loader.status == programmers.LOADER
+    assert loader.name == programmers.LOADER_NAME
+    assert programmers.session_port(loader) is None
+    assert programmers.where(loader) == "PY32 ROM loader (USB)"
+    assert programmers.probe(loader) is loader  # not probed: it runs no firmware
 
 
 def _info(identity, hardware):
