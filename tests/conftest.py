@@ -18,12 +18,15 @@ class FakeSession:
     """
 
     calls: list = []
+    made: list = []  # every FakeSession made, in order
     results: dict = {}
     raises: dict = {}
     gate: threading.Event | None = None
 
-    def __init__(self, port=None, db=None):
+    def __init__(self, port=None, db=None, verbose=False):
         self.port = port
+        self.verbose = verbose
+        FakeSession.made.append(self)
 
     def _call(self, method, *args, on_progress=None, cancel=None, on_notice=None, **kwargs):
         from firestarter.api import Notice, OperationCancelled, Progress
@@ -66,6 +69,18 @@ class FakeSession:
         return self._call("erase", chip, **kw)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _own_settings(tmp_path_factory):
+    """Keep the window's QSettings (port, chip, log state) out of the user's real settings."""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        return
+    path = str(tmp_path_factory.mktemp("settings"))
+    for fmt in (QSettings.NativeFormat, QSettings.IniFormat):
+        QSettings.setPath(fmt, QSettings.UserScope, path)
+
+
 @pytest.fixture(autouse=True)
 def _no_hardware(monkeypatch):
     from firestarter_ui import programmers, worker
@@ -73,6 +88,7 @@ def _no_hardware(monkeypatch):
     monkeypatch.setattr(programmers, "discover", lambda: [])
     monkeypatch.setattr(worker, "make_session", FakeSession)
     FakeSession.calls = []
+    FakeSession.made = []
     FakeSession.results = {}
     FakeSession.raises = {}
     FakeSession.gate = None

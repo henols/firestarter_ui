@@ -99,6 +99,10 @@ def apply(app: QApplication, name: str) -> None:
         QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
         QTabWidget::pane {{ border: none; }}
         QSplitter::handle {{ background: transparent; }}
+        QSplitter::handle:vertical {{
+            background: {t["border"]}; margin: 3px 0px; border-radius: 1px;
+        }}
+        QSplitter::handle:vertical:hover {{ background: {ACCENT}; }}
         QStatusBar {{ color: {t["muted"]}; }}
         QMenuBar {{ background: {t["window"]}; }}
         QScrollBar:vertical {{ background: transparent; width: 12px; }}

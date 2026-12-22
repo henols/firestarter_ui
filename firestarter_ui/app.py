@@ -7,7 +7,6 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from html import escape
 from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QTimer
@@ -23,7 +22,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
-    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -34,79 +32,14 @@ from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.hexview import CompareView
+from firestarter_ui.jumper_view import JumperView
+from firestarter_ui.log_panel import LogBridge, LogPanel
 from firestarter_ui.result_dialog import ResultDialog
 
-LOG_COLORS = {"error": "#e5484d", "warn": "#f5a524", "ok": "#30a46c", "info": None}
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
 Builder = Callable[[results.Run, Any], results.Result]
 OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
-
-
-class LogPanel(QWidget):
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        bar = QHBoxLayout()
-        bar.addWidget(QLabel("<b>Log</b>"))
-        bar.addStretch()
-        self.filter = QComboBox()
-        self.filter.addItems(["All", "Warnings+", "Errors"])
-        self.filter.currentIndexChanged.connect(self._refilter)
-        clear = QPushButton("Clear")
-        clear.clicked.connect(self.clear)
-        save = QPushButton("Save…")
-        save.clicked.connect(self._save)
-        for w in (self.filter, clear, save):
-            bar.addWidget(w)
-        lay.addLayout(bar)
-        self.view = QTextEdit()
-        self.view.setReadOnly(True)
-        self.view.setLineWrapMode(QTextEdit.NoWrap)
-        font = self.view.font()
-        font.setFamily("monospace")
-        font.setStyleHint(font.StyleHint.Monospace)
-        self.view.setFont(font)
-        lay.addWidget(self.view)
-        self._lines: list[tuple[str, str, str]] = []
-
-    def add(self, text: str, level: str = "info", stamp: str | None = None) -> None:
-        stamp = stamp or time.strftime("%H:%M:%S")
-        self._lines.append((stamp, level, text))
-        if self._visible(level):
-            self._append(stamp, level, text)
-
-    def _visible(self, level: str) -> bool:
-        mode = self.filter.currentIndex()
-        return (
-            mode == 0
-            or (mode == 1 and level in ("warn", "error"))
-            or (mode == 2 and level == "error")
-        )
-
-    def _append(self, stamp: str, level: str, text: str) -> None:
-        color = LOG_COLORS.get(level)
-        body = escape(text)
-        if color:
-            body = f'<span style="color:{color}">{body}</span>'
-        self.view.append(f'<span style="color:#8b92a3">{stamp}</span>&nbsp; {body}')
-
-    def _refilter(self) -> None:
-        self.view.clear()
-        for stamp, level, text in self._lines:
-            if self._visible(level):
-                self._append(stamp, level, text)
-
-    def clear(self) -> None:
-        self._lines.clear()
-        self.view.clear()
-
-    def _save(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save log", "firestarter.log")
-        if path:
-            with open(path, "w") as fh:
-                fh.write("\n".join(f"{s} {t}" for s, _, t in self._lines) + "\n")
 
 
 class MainWindow(QMainWindow):
@@ -129,9 +62,12 @@ class MainWindow(QMainWindow):
         self.programmers: list[programmers.Programmer] = []
         self.probe_thread: programmers.ProbeThread | None = None
         self._port_index = -1  # the programmer list entry to go back to from "Other port…"
+        self._detach_log: Callable[[], None] | None = None  # set while the Debug log is on
+        self._log_sizes: list[int] = []  # the split sizes before the log was collapsed
 
         self._build_actions()
         self._build_ui()
+        self._restore_log()
         self.log.add("Loading chip database…", "info")
         QTimer.singleShot(0, self._load_chips)
         QTimer.singleShot(0, self._refresh_ports)
@@ -157,6 +93,11 @@ class MainWindow(QMainWindow):
         v.addAction(act("Go to address…", self.goto_address, "Ctrl+G"))
         v.addAction(act("Find bytes…", self.find_bytes, "Ctrl+F"))
         v.addAction(act("Toggle dark / light", self.toggle_theme))
+        v.addSeparator()
+        self.log_act = act("Show log", self._toggle_log, "Ctrl+L")
+        self.log_act.setCheckable(True)
+        self.log_act.setChecked(True)
+        v.addAction(self.log_act)
         t = self.menuBar().addMenu("&Tools")
         self.info_act = act("Pin layout…", self.show_pin_layout, "Ctrl+I")
         t.addAction(self.info_act)
@@ -190,6 +131,8 @@ class MainWindow(QMainWindow):
         rl.addLayout(dev)
 
         self.prog_card = InfoCard(NO_PROGRAMMER_HINT, "No programmer found", columns=5)
+        self.jumpers = JumperView()
+        self.prog_card.head.addWidget(self.jumpers, 0, Qt.AlignVCenter)
         rl.addWidget(self.prog_card)
 
         self.card = ChipCard(NO_CHIP_HINT, columns=5)
@@ -266,11 +209,21 @@ class MainWindow(QMainWindow):
         self.compare.reference_changed.connect(self._reference_changed)
         hl.addWidget(self.compare)
         self.log = LogPanel()
+        self.log.collapsed_changed.connect(self._log_collapsed)
+        self.log.debug_changed.connect(self._set_debug_log)
+        self.log.filter.currentIndexChanged.connect(
+            lambda i: self.settings.setValue("log/filter", i)
+        )
+        self._log_bridge = LogBridge(self)
+        self._log_bridge.line.connect(self.log.add_line)
 
-        vsplit = QSplitter(Qt.Vertical)
+        self.vsplit = vsplit = QSplitter(Qt.Vertical)
+        vsplit.setChildrenCollapsible(False)
+        vsplit.setHandleWidth(9)
         vsplit.addWidget(hexbox)
         vsplit.addWidget(self.log)
         vsplit.setSizes([520, 200])
+        vsplit.splitterMoved.connect(self._save_log_sizes)
         rl.addWidget(vsplit, 1)
 
         self.setCentralWidget(right)
@@ -303,6 +256,7 @@ class MainWindow(QMainWindow):
     def set_chip(self, chip: Chip | None) -> None:
         self._chip = chip
         self.card.show_chip(chip)
+        self._show_jumpers()
         if chip is not None:
             self.settings.setValue("chip", chip.cli_name)
         self._set_enabled()
@@ -472,6 +426,7 @@ class MainWindow(QMainWindow):
 
     def _show_programmer(self) -> None:
         p = self.current_programmer()
+        self._show_jumpers()
         if p is None:
             self.prog_card.clear()
             return
@@ -492,6 +447,66 @@ class MainWindow(QMainWindow):
             ],
         )
         self.prog_card.setToolTip(p.detail)
+
+    # ---- the log panel -------------------------------------------------
+    def _restore_log(self) -> None:
+        """Bring back the split sizes, the collapsed state and the filter of the last run."""
+        sizes = [int(str(x)) for x in (self.settings.value("log/sizes") or [])]
+        if len(sizes) == 2 and min(sizes) > 0:
+            self.vsplit.setSizes(sizes)
+        index = int(str(self.settings.value("log/filter", self.log.filter.currentIndex())))
+        if 0 <= index < self.log.filter.count():
+            self.log.filter.setCurrentIndex(index)
+        if str(self.settings.value("log/collapsed", "false")).lower() == "true":
+            self.log.set_collapsed(True)
+
+    def _toggle_log(self) -> None:
+        self.log.set_collapsed(not self.log.is_collapsed())
+
+    def _log_collapsed(self, collapsed: bool) -> None:
+        """Give the log only its title bar, or the size it had before."""
+        self.log_act.setChecked(not collapsed)
+        self.settings.setValue("log/collapsed", collapsed)
+        total = sum(self.vsplit.sizes())
+        if collapsed:
+            self._log_sizes = self.vsplit.sizes()
+            bar = self.log.bar_height()
+            self.log.setMaximumHeight(bar)
+            self.vsplit.setSizes([max(total - bar, 1), bar])
+        else:
+            self.log.setMaximumHeight(16777215)  # QWIDGETSIZE_MAX
+            sizes = self._log_sizes or [int(total * 0.72), total - int(total * 0.72)]
+            self.vsplit.setSizes(sizes)
+
+    def _save_log_sizes(self) -> None:
+        if not self.log.is_collapsed():
+            self.settings.setValue("log/sizes", self.vsplit.sizes())
+
+    def _set_debug_log(self, on: bool) -> None:
+        """Debug mode: show the package log, and run the next operations verbose."""
+        if on and self._detach_log is None:
+            from firestarter import api
+
+            self._detach_log = api.capture_log(self._log_bridge.line.emit)
+            self.log.add("Debug log on: the package log is shown; operations run verbose", "info")
+        elif not on and self._detach_log is not None:
+            self._detach_log()
+            self._detach_log = None
+            self.log.add("Debug log off", "info")
+
+    def _show_jumpers(self) -> None:
+        """Draw the jumpers of the programmer's revision, set for the chip (empty pins without one)."""
+        from firestarter import api
+
+        p = self.current_programmer()
+        chip = self.current_chip()
+        try:
+            settings = api.jumper_settings(
+                p.hw_revision if p else None, chip.cli_name if chip else None, db=self.db
+            )
+        except api.ChipNotFoundError:
+            settings = api.jumper_settings(p.hw_revision if p else None, db=self.db)
+        self.jumpers.set_settings(settings)
 
     # ---- running operations ------------------------------------------
     def busy(self) -> bool:
@@ -517,7 +532,7 @@ class MainWindow(QMainWindow):
             f"{current.name} ({port})" if current and port else "the first programmer found",
         )
         self._notices = []
-        w = worker.OperationWorker(name, op, port, self.db, self)
+        w = worker.OperationWorker(name, op, port, self.db, self, verbose=self.log.debug)
         w.progress.connect(self.progress.setValue)
         w.notice.connect(self._op_notice)
         w.succeeded.connect(self._op_succeeded)
@@ -773,6 +788,7 @@ class MainWindow(QMainWindow):
         link. The window closes when the thread finishes (``_op_finished`` / ``_probe_done``).
         """
         if self.worker is None and self.probe_thread is None:
+            self._set_debug_log(False)
             super().closeEvent(e)
             return
         e.ignore()

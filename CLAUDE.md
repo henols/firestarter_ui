@@ -21,8 +21,16 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
   - The programmer list and probe (`programmers.py`): `api.list_boards()` (opens no port) and
     `Session(port).identify()`, a read-only identity query. A `Session` with a port uses only that
     port and never writes `config.json`.
+  - The shield jumpers in the programmer panel (`jumper_view.py`) come from
+    `api.jumper_settings(revision, chip)`: the revision in use picks the headers, the chip sets
+    the jumpers. The UI only draws them.
+  - The Log panel (`log_panel.py`) collapses to its bar (Ctrl+L) and keeps its state in
+    QSettings. Collapsed, the bar shows the last warning or error. The levels are Debug, Info
+    (the default), Warning and Error. Debug attaches `api.capture_log` (each `LogLine` reaches
+    the GUI thread through `LogBridge`) and runs the operations with `Session(verbose=True)`.
   - Tests replace `worker.make_session` with `FakeSession` (`tests/conftest.py`), so no test opens a
-    port. A new `Session` method that the UI calls needs a method in `FakeSession`.
+    port. A new `Session` method that the UI calls needs a method in `FakeSession`. The tests'
+    QSettings go to a temporary folder (`conftest.py`), never to the user's settings.
 - A feature the UI needs that the API does not have goes into `firestarter_app` (`firestarter.api`)
   first. Do not work around it in the UI.
 - The app is released before the UI. Do not add fallbacks for an older CLI: raise the pin instead.

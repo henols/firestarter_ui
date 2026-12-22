@@ -17,11 +17,14 @@ from PySide6.QtCore import QThread, Signal
 Operation = Callable[[Any, Callable[[Any], None], Callable[[Any], None], threading.Event], Any]
 
 
-def make_session(port: str | None, db: Any = None) -> Any:
-    """A ``firestarter.api.Session`` on ``port``. Tests replace this function."""
+def make_session(port: str | None, db: Any = None, verbose: bool = False) -> Any:
+    """A ``firestarter.api.Session`` on ``port``. Tests replace this function.
+
+    With ``verbose`` the firmware sends its detail messages (the log's Debug mode).
+    """
     from firestarter.api import Session
 
-    return Session(port, db=db)
+    return Session(port, db=db, verbose=verbose)
 
 
 class OperationWorker(QThread):
@@ -31,12 +34,22 @@ class OperationWorker(QThread):
     failed = Signal(object)  # the exception
     cancelled = Signal()
 
-    def __init__(self, name: str, op: Operation, port: str | None, db: Any = None, parent=None):
+    def __init__(
+        self,
+        name: str,
+        op: Operation,
+        port: str | None,
+        db: Any = None,
+        parent=None,
+        *,
+        verbose: bool = False,
+    ):
         super().__init__(parent)
         self.name = name
         self._op = op
         self._port = port
         self._db = db
+        self._verbose = verbose
         self._cancel = threading.Event()
 
     def cancel(self) -> None:
@@ -56,7 +69,7 @@ class OperationWorker(QThread):
         from firestarter.api import OperationCancelled
 
         try:
-            session = make_session(self._port, self._db)
+            session = make_session(self._port, self._db, self._verbose)
             result = self._op(session, self._on_progress, self._on_notice, self._cancel)
         except OperationCancelled:
             self.cancelled.emit()

@@ -784,3 +784,242 @@ def test_the_question_boxes_have_no_minimize_or_maximize_button(app, monkeypatch
     assert dialogs.confirm(None, "Erase chip", "Erase?", danger=True) is False
     assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Cancel)
     assert len(seen) == 4
+
+
+def _bench_rev(monkeypatch, revision):
+    """One programmer that reports ``revision``."""
+    from dataclasses import replace
+
+    from firestarter_ui import programmers
+    from firestarter_ui.programmers import Programmer
+
+    found = [Programmer("/dev/ttyACM0", "Arduino Uno")]
+    monkeypatch.setattr(programmers, "discover", lambda: found)
+    monkeypatch.setattr(
+        programmers,
+        "probe",
+        lambda p: replace(p, status=programmers.READY, fw_version="3.3.2", hw_revision=revision),
+    )
+
+
+def _chip(win, part):
+    return next(c for c in win.chips if c.part == part)
+
+
+def test_the_programmer_panel_shows_the_jumpers_of_the_chip(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    _bench_rev(monkeypatch, "Rev 2.3")
+    win = MainWindow()
+    win.settings.remove("chip")
+    win._load_chips()
+    win.set_chip(None)
+    win._refresh_ports()
+    _finish_probe(app, win)
+    view = win.jumpers
+    assert view.isVisibleTo(win)
+    (jp4,) = view.settings.headers
+    assert jp4.bridge is None and view.instructions() == [""]  # no chip: empty pins
+    win.set_chip(_chip(win, "27C256"))
+    assert view.settings.chip == win.current_chip().cli_name
+    assert view.instructions() == ["Fit the jumper toward the board edge."]
+    assert view.drawings[0].header.bridge == view.drawings[0].header.pins[1].name
+    win.set_chip(None)
+    assert view.settings.chip is None
+    win.close()
+
+
+@pytest.mark.parametrize(
+    ("revision", "names"),
+    [
+        ("Rev 1", ["JP2", "JP1", "JP3"]),
+        ("Rev 2.0-class", ["JP4"]),
+        ("Rev 2.2", ["JP4"]),
+    ],
+)
+def test_the_revision_picks_the_headers(app, monkeypatch, revision, names):
+    from firestarter.api import HeaderShape
+
+    from firestarter_ui.app import MainWindow
+
+    _bench_rev(monkeypatch, revision)
+    win = MainWindow()
+    win.settings.remove("chip")
+    win._refresh_ports()
+    _finish_probe(app, win)
+    assert [h.name for h in win.jumpers.settings.headers] == names
+    shape = win.jumpers.settings.headers[0].shape
+    expected = {"Rev 1": HeaderShape.COLUMN, "Rev 2.0-class": HeaderShape.PAIR}
+    assert shape is expected.get(revision, HeaderShape.CORNER)
+    win.close()
+
+
+def test_no_jumpers_without_a_known_revision(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()  # no programmer found
+    assert win.jumpers.settings is None and not win.jumpers.isVisibleTo(win)
+    win.close()
+    _bench_rev(monkeypatch, "rev_unknown")
+    win = MainWindow()
+    win._refresh_ports()
+    _finish_probe(app, win)
+    assert win.jumpers.settings is None and not win.jumpers.isVisibleTo(win)
+    win.close()
+
+
+def _fresh_window(app):
+    from firestarter_ui.app import MainWindow
+
+    s = MainWindow().settings
+    for key in ("log/collapsed", "log/sizes", "log/filter"):
+        s.remove(key)
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+    return win
+
+
+def test_the_log_collapses_to_its_bar_and_comes_back(app):
+    win = _fresh_window(app)
+    log = win.log
+    before = win.vsplit.sizes()
+    assert not log.is_collapsed() and win.log_act.isChecked()
+    log.toggle.click()
+    assert log.is_collapsed() and log.view.isHidden() and not log.bar.isHidden()
+    assert not win.log_act.isChecked()
+    assert win.vsplit.sizes()[1] <= log.bar_height() + 1
+    win.log_act.trigger()  # View → Show log
+    assert not log.is_collapsed() and win.log_act.isChecked()
+    assert win.vsplit.sizes() == before
+    win.close()
+
+
+def test_the_log_state_comes_back_after_a_restart(app):
+    from firestarter_ui.app import MainWindow
+    from firestarter_ui.log_panel import WARNING
+
+    win = _fresh_window(app)
+    win.vsplit.setSizes([400, 300])
+    win._save_log_sizes()
+    win.log.filter.setCurrentIndex(WARNING)
+    win.log.set_collapsed(True)
+    win.close()
+    again = MainWindow()
+    assert again.log.is_collapsed()
+    assert again.log.filter.currentIndex() == WARNING
+    again.log.set_collapsed(False)
+    assert again.settings.value("log/collapsed") in (False, "false")
+    again.close()
+
+
+def test_the_levels_have_log_level_names(app):
+    from firestarter_ui.log_panel import INFO
+
+    win = _fresh_window(app)
+    names = [win.log.filter.itemText(i) for i in range(win.log.filter.count())]
+    assert names == ["Debug", "Info", "Warning", "Error"]
+    assert win.log.filter.currentIndex() == INFO
+    win.close()
+
+
+def test_the_collapsed_bar_shows_the_last_problem(app):
+    from firestarter_ui.log_panel import LOG_COLORS
+
+    win = _fresh_window(app)
+    log = win.log
+    log.clear()
+    log.set_collapsed(True)
+    log.add("Chip ID: 0x1234")
+    assert log.last.full_text() == "" and log.last.isHidden()
+    log.add("VPP is 0.4 V above the target", "warn", "10:00:01")
+    log.add("Read done")  # an info line does not replace the warning
+    assert log.last.full_text() == "10:00:01  VPP is 0.4 V above the target"
+    assert LOG_COLORS["warn"] in log.last.styleSheet()
+    assert not log.last.isHidden()
+    log.add("Verify: 3 bytes differ", "error", "10:00:02")
+    assert log.last.full_text() == "10:00:02  Verify: 3 bytes differ"
+    assert LOG_COLORS["error"] in log.last.styleSheet()
+    log.add("SerialComm WARNING: retry", "debug")  # the package log does not count
+    assert "Verify" in log.last.full_text()
+
+    log.last.clicked.emit()  # a click on the message opens the log
+    assert not log.is_collapsed() and log.last.isHidden()
+    log.set_collapsed(True)
+    assert not log.last.isHidden()
+    log.clear()
+    assert log.last.full_text() == "" and log.last.isHidden()
+    log.set_collapsed(False)
+    win.close()
+
+
+def test_a_long_problem_is_cut_to_the_bar(app):
+    win = _fresh_window(app)
+    log = win.log
+    width = win.width()
+    log.set_collapsed(True)
+    log.add("x" * 2000, "error")
+    app.processEvents()
+    assert win.width() == width
+    assert log.last.text().endswith("…") and len(log.last.text()) < 2000
+    assert "x" * 2000 in log.last.toolTip()
+    log.set_collapsed(False)
+    win.close()
+
+
+def test_the_splitter_keeps_the_log(app):
+    win = _fresh_window(app)
+    assert not win.vsplit.childrenCollapsible()
+    win.close()
+
+
+def test_debug_shows_the_package_log_and_runs_verbose(app, fake_session):
+    import logging
+
+    from firestarter_ui.log_panel import DEBUG, INFO
+
+    win = _window_with_chip(app)
+    win.log.filter.setCurrentIndex(INFO)
+    root_level = logging.getLogger().level
+    logging.getLogger("SerialComm").debug("not captured")
+    win.log.filter.setCurrentIndex(DEBUG)
+    assert win.log.debug and win._detach_log is not None
+    logging.getLogger("SerialComm").debug("sent 58 bytes")
+    logging.getLogger("RURP").warning("VPP low")
+    app.processEvents()
+    debug = _log(win, "debug")
+    assert "SerialComm: sent 58 bytes" in debug and "RURP WARNING: VPP low" in debug
+    assert not any("not captured" in t for t in _log(win))
+    assert "sent 58 bytes" in win.log.view.toPlainText()
+
+    fake_session.results["read"] = b"\x00" * 16
+    win.do_read()
+    _wait_idle(app, win)
+    assert fake_session.made[-1].verbose is True
+
+    win.log.filter.setCurrentIndex(INFO)  # leaving Debug detaches and hides the debug lines
+    assert win._detach_log is None and not win.log.debug
+    assert logging.getLogger().level == root_level
+    assert "sent 58 bytes" not in win.log.view.toPlainText()
+    logging.getLogger("SerialComm").debug("after")
+    app.processEvents()
+    assert not any("after" in t for t in _log(win, "debug"))
+    win.do_read()
+    _wait_idle(app, win)
+    assert fake_session.made[-1].verbose is False
+    win.close()
+
+
+def test_closing_the_window_detaches_the_debug_log(app):
+    import logging
+
+    from firestarter_ui.log_panel import DEBUG
+
+    win = _fresh_window(app)
+    handlers = len(logging.getLogger().handlers)
+    win.log.filter.setCurrentIndex(DEBUG)
+    assert len(logging.getLogger().handlers) == handlers + 1
+    win.close()
+    assert win._detach_log is None
+    assert len(logging.getLogger().handlers) == handlers
+    win.settings.remove("log/filter")  # the next window starts without Debug
