@@ -31,7 +31,13 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
     result dialog only when they are not OK; an OK result goes to the log and the status bar.
     OK writes the changes and closes the dialog when the board has stored them.
   - Firmware (`firmware_dialog.py`, `firmware_check.py`): after each probe, `ReleaseCheck` reads
-    `Session(None).releases(channel="all")` once (no port is opened). The panel marks a newer
+    `Session(None).releases(channel="all")` once (no port is opened).
+    **Beta firmware needs a beta UI and a beta `firestarter` package** (`betas_allowed`: the UI
+    version from the setuptools-scm `firestarter_ui/_version.py`, and
+    `api.default_release_channel()`). A beta UI is a `bN`/`rcN` tag, a checkout between tags, or
+    one with no version file. Otherwise only stable releases are offered and installed, and there
+    is no "Show betas". What a beta is comes from the version (`firmware_check.is_beta`), as in
+    the package gate, never from the GitHub pre-release flag. The panel marks a newer
     release (`api.newer_release`); a failed read only logs a debug line. The dialog names
     Install after its effect (`api.is_newer_firmware`): reinstall and downgrade send `force`.
     The install is `Session.update_firmware(install=True, ...)` in the worker, with no Cancel.
@@ -40,6 +46,8 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
     `api.install_needs_empty_socket` says so. After an install the ports are listed again.
   - A MicroPetal in its PY32 ROM loader is the programmer entry `programmers.LOADER_PORT`. It is
     not a port: `session_port()` gives None, it is never probed, and only Firmware is enabled.
+  - Help → About (`about.py`) shows the UI, package, Python and Qt versions, the firmware
+    channel. Copy puts the same text on the clipboard.
   - The Log panel (`log_panel.py`) collapses to its bar (Ctrl+L) and keeps its state in
     QSettings. Collapsed, the bar shows the last warning or error. The levels are Debug, Info
     (the default), Warning and Error. Debug attaches `api.capture_log` (each `LogLine` reaches

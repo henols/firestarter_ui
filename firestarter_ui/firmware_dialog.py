@@ -62,8 +62,6 @@ class FirmwareDialog(QDialog):
     install_requested = Signal(str, bool)  # version, force
 
     def __init__(self, p: Programmer, parent: QWidget | None = None) -> None:
-        from firestarter import api
-
         super().__init__(parent)
         dialogs.no_min_max(self)
         self.setWindowTitle(f"Firmware — {p.name}")
@@ -89,9 +87,11 @@ class FirmwareDialog(QDialog):
         self.tree.currentItemChanged.connect(self._update)
         lay.addWidget(self.tree)
 
+        # Only a beta UI offers beta firmware; a stable UI has no such choice.
         self.betas = QCheckBox("Show betas")
         self.betas.setToolTip("List the pre-release firmware too")
-        self.betas.setChecked(api.default_release_channel() == "all")
+        self.betas.setChecked(firmware_check.betas_allowed())
+        self.betas.setVisible(firmware_check.betas_allowed())
         self.betas.toggled.connect(self._fill)
         lay.addWidget(self.betas)
 
@@ -179,7 +179,7 @@ class FirmwareDialog(QDialog):
         for r in self._offered():
             version = r["version"]
             mark = " (installed)" if version == installed else ""
-            channel = "Stable" if r["channel"] == "stable" else "Beta"
+            channel = "Beta" if firmware_check.is_beta(version) else "Stable"
             item = QTreeWidgetItem([version + mark, channel, (r.get("published") or "")[:10]])
             item.setData(0, Qt.UserRole, version)
             self.tree.addTopLevelItem(item)
@@ -190,7 +190,11 @@ class FirmwareDialog(QDialog):
             self.status.setText("")
         else:
             where = f" for {self.board}" if self.board else ""
-            hint = "" if self.betas.isChecked() else " Select Show betas to list the betas."
+            hint = (
+                " Select Show betas to list the betas."
+                if firmware_check.betas_allowed() and not self.betas.isChecked()
+                else ""
+            )
             self.status.setText(f"No release{where}.{hint}")
         for col in range(3):
             self.tree.resizeColumnToContents(col)
