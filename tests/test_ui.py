@@ -7,11 +7,11 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from firestarter_ui.chips import ChipFilter, ChipModel, load_chips  # noqa: E402
 from firestarter_ui.hexview import HexView  # noqa: E402
-from firestarter_ui.runner import classify  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -35,47 +35,6 @@ def test_hexview_compare_and_find(app):
     assert view.diff_offsets() == [255]
 
 
-def test_classify_levels():
-    assert classify("ERROR: boom") == "error"
-    assert classify("Not blank, at 0x000010, v: 0x00") == "error"
-    assert classify("Blank check for W27C512 failed.") == "error"
-    assert classify("Blank checking EPROM W27C512") == "info"
-    assert classify("Look at the token") == "info"
-    assert classify("Blank check for W27C512 successful (1.20s).") == "ok"
-    assert classify("Chip OK") == "ok"
-
-
-def test_classify_ignores_timing_suffix():
-    assert classify("Read complete (1.20s, 45.3 KiB/s). Data saved to a.bin") == "ok"
-    assert classify("Write to W27C512 successful (1.20s, 45.3 KiB/s).") == "ok"
-    assert (
-        classify(
-            "Write to W27C512: verified -- the read-back matches. "
-            "(write 1.20s, 45.3 KiB/s; verify 0.88s, 60.0 KiB/s)"
-        )
-        == "ok"
-    )
-    assert classify("RAM test PASSED: 62256 (March C-, 32768 bytes, 1.20s)") == "ok"
-    assert classify("Write to W27C512 failed (0.50s).") == "error"
-
-
-def test_runner_failed_start_releases_busy(app, monkeypatch):
-    from PySide6.QtCore import QDeadlineTimer, QEventLoop
-
-    from firestarter_ui import runner as runner_mod
-
-    monkeypatch.setattr(runner_mod.sys, "executable", "/nonexistent/python")
-    r = runner_mod.Runner()
-    done = []
-    r.finished.connect(lambda code, crashed: done.append((code, crashed)))
-    assert r.run(["hw"])
-    deadline = QDeadlineTimer(5000)
-    while not done and not deadline.hasExpired():
-        app.processEvents(QEventLoop.AllEvents, 50)
-    assert done == [(-1, True)]
-    assert not r.busy()
-
-
 def test_main_window_builds(app):
     from firestarter_ui.app import MainWindow
 
@@ -84,23 +43,1001 @@ def test_main_window_builds(app):
     win.close()
 
 
-def test_main_window_chip_info(app, monkeypatch):
-    from firestarter_ui import eprom_info_dialog
+def test_main_window_pin_layout(app, monkeypatch):
+    from firestarter_ui import pin_layout
     from firestarter_ui.app import MainWindow
 
     win = MainWindow()
     win._load_chips()
-    win.search.setText("W27C512")
-    win._filter()
+    win.set_chip(None)
+    win.open_chip_search()
+    win.picker.search.setText("W27C512")
+    win.picker.accept()
+    assert not win.picker.isVisible()
     assert win.current_chip() is not None
     assert win.info_btn.isEnabled()
     assert win.info_act.isEnabled()
+    assert win.info_btn.text() == "Pin layout"
     shown = []
     monkeypatch.setattr(
-        eprom_info_dialog,
-        "show_eprom_info",
-        lambda db, name, parent: shown.append(name) or object(),
+        pin_layout,
+        "show_pin_layout",
+        lambda chip, parent: shown.append(chip) or object(),
     )
-    win.show_chip_info()
-    assert shown == [win.current_chip().cli_name]
+    win.show_pin_layout()
+    assert shown == [win.current_chip()]
     win.close()
+
+
+def test_chip_search_opens_only_from_the_button(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    win.show()
+    assert win.picker is not None
+    assert not win.picker.isVisible()
+    win.search_btn.click()
+    assert win.picker.isVisible()
+    win.picker.reject()
+    assert not win.picker.isVisible()
+    win.close()
+
+
+def test_chip_search_cancel_keeps_the_chip(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    win.open_chip_search()
+    win.picker.search.setText("W27C512")
+    win.picker.accept()
+    chosen = win.current_chip()
+    win.open_chip_search()
+    win.picker.search.setText("27C256")
+    win.picker.reject()
+    assert win.current_chip() == chosen
+    win.close()
+
+
+def test_chip_search_shows_the_selected_chip_without_a_vpp_column(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    picker = win.picker
+    headers = [picker.proxy.headerData(i, Qt.Horizontal) for i in range(picker.proxy.columnCount())]
+    assert "VPP" not in headers
+    picker.search.setText("W27C512")
+    assert picker.card.chip() == picker.chip()
+    assert picker.card.title.text() == picker.chip().part
+    picker.search.setText("no such chip at all")
+    assert picker.chip() is None
+    assert picker.card.chip() is None
+    win.close()
+
+
+def test_chip_search_selects_the_top_match(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    picker = win.picker
+    picker.open_for(None)
+    picker.search.setText("w27c")
+    top = picker.model.chip_at(picker.proxy.mapToSource(picker.proxy.index(0, 0)).row())
+    assert picker.chip() == top
+    picker.reject()
+    win.close()
+
+
+def test_protocol_name_is_readable():
+    pytest.importorskip("firestarter.protocols")  # in the CLI from 3.3.1
+    from firestarter_ui.chips import protocol_name
+
+    assert protocol_name(0x07) == "EPROM 28-pin"
+    assert protocol_name(0x06) == "Flash NOR unlock"
+    assert protocol_name(0x99) == "0x99"
+
+
+def test_chip_card_shows_a_dash_for_no_vpp_and_draws_the_package(app):
+    from firestarter_ui.chip_card import NO_VALUE, ChipCard
+    from firestarter_ui.chips import protocol_name
+
+    chips = {c.cli_name: c for c in load_chips()}
+    chip = next(c for c in chips.values() if c.vpp_mv == 0 and c.part == "AM29F040")
+    card = ChipCard("hint", columns=2, vertical=True)
+    card.show_chip(chip)
+    texts = [card.grid.itemAt(i).widget().text() for i in range(card.grid.count())]
+    assert f"<b>{NO_VALUE}</b>" in texts
+    assert "<b>none</b>" not in texts
+    assert f"<b>{protocol_name(chip.protocol)}</b>" in texts
+    assert "Pinout" not in texts
+    assert card.pinout is not None
+    assert card.pinout.model["pin_count"] == 32
+    flat = ChipCard("hint", columns=5)
+    flat.show_chip(chip)
+    assert flat.pinout is None
+    card.show_chip(None)
+    assert card.pinout is None
+
+
+def test_chip_search_panels_have_the_same_size(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    win.show()
+    win.open_chip_search()
+    app.processEvents()
+    table, side = win.picker.table, win.picker.side
+    assert abs(table.width() - side.width()) <= 1
+    assert abs(table.height() - side.height()) <= 1
+    assert table.geometry().bottom() == side.geometry().bottom()
+    win.picker.reject()
+    win.close()
+
+
+def test_compare_view_shows_the_reference_beside_the_buffer(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.show()
+    view.left.set_data(bytes(range(64)))
+    view.buffer_changed("buf.bin")
+    assert view.right_pane.isHidden()
+    ref = bytearray(range(64))
+    ref[3] = 0xEE
+    view.set_reference(bytes(ref), "ref.bin")
+    assert not view.right_pane.isHidden()
+    assert view.right.data() == bytes(ref)
+    assert view.diff_offsets() == [3]
+    assert "1 difference" in view.right_header.text()
+    view.close_btn.click()
+    assert view.right_pane.isHidden()
+    assert not view.has_reference()
+    assert view.diff_offsets() == []
+
+
+def test_compare_view_next_diff_reaches_the_longer_reference_and_wraps(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.left.set_data(b"\x00" * 16)
+    view.buffer_changed()
+    ref = bytearray(20)
+    ref[2] = 1
+    view.set_reference(bytes(ref), "ref.bin")
+    assert view.diff_offsets() == [2, 16, 17, 18, 19]
+    seen = [view.next_diff(True) for _ in range(6)]
+    assert seen == [2, 16, 17, 18, 19, 2]  # the old view stopped at 15 and never wrapped
+    assert view.right.cursor()[1] == 2
+    assert [view.next_diff(False) for _ in range(2)] == [19, 18]
+
+
+def test_compare_view_finds_a_difference_at_offset_zero(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.left.set_data(b"\x01\x00\x00")
+    view.buffer_changed()
+    view.set_reference(b"\x00\x00\x00", "ref.bin")
+    assert view.next_diff(True) == 0
+
+
+def test_compare_view_without_differences(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    assert view.next_diff(True) is None
+    view.left.set_data(b"abc")
+    view.buffer_changed()
+    view.set_reference(b"abc", "same.bin")
+    assert view.next_diff(True) is None
+    assert "no differences" in view.right_header.text()
+
+
+def test_compare_view_keeps_scroll_and_cursor_in_step(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.resize(1200, 300)
+    view.show()
+    data = bytes(4096)
+    view.left.set_data(data)
+    view.buffer_changed()
+    view.set_reference(data, "ref.bin")
+    app.processEvents()
+    view.left.verticalScrollBar().setValue(40)
+    assert view.right.verticalScrollBar().value() == 40
+    view.right.set_selection(100, 120)
+    assert view.left.cursor() == (100, 120)
+
+
+def test_compare_view_follows_a_new_buffer(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.left.set_data(b"abcd")
+    view.buffer_changed()
+    view.set_reference(b"abcd", "ref.bin")
+    assert view.diff_offsets() == []
+    view.left.set_data(b"abXd")
+    view.buffer_changed("read")
+    assert view.diff_offsets() == [2]
+    assert view.right.diff_offsets() == [2]
+    assert view.left_header.text() == "Buffer: read"
+
+
+def test_main_window_diff_buttons_and_messages(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    assert all(not b.isEnabled() for b in win.diff_btns)
+    win._jump_diff(True)
+    assert "Compare" in win.statusBar().currentMessage()
+    win.hex.set_data(b"\x00\x01\x02")
+    win.compare.buffer_changed("buf")
+    win.compare.set_reference(b"\x00\x09\x02", "ref.bin")
+    assert all(b.isEnabled() for b in win.diff_btns)
+    win._jump_diff(True)
+    assert win.statusBar().currentMessage() == "Difference 1 of 1 at 0x1"
+    assert "compare 0x09" in win.pos_label.text()
+    win.compare.set_reference(None)
+    assert all(not b.isEnabled() for b in win.diff_btns)
+    win.close()
+
+
+def test_compare_view_rows_stay_aligned_with_a_longer_reference(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.resize(1200, 300)
+    view.show()
+    view.left.set_data(bytes(2048))
+    view.buffer_changed()
+    view.set_reference(bytes(2048) + b"EXTRA", "ref.bin")
+    app.processEvents()
+    for _ in range(2):
+        view.next_diff(True)
+    left, right = view.left.verticalScrollBar(), view.right.verticalScrollBar()
+    assert left.maximum() == right.maximum()
+    assert left.value() == right.value()
+
+
+def test_closing_the_comparison_keeps_the_place_and_clears_the_status(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win.show()
+    data = bytes(8192)
+    win.hex.set_data(data)
+    win.compare.buffer_changed("buf")
+    ref = bytearray(data)
+    ref[6000] = 1
+    win.compare.set_reference(bytes(ref), "ref.bin")
+    app.processEvents()
+    win._jump_diff(True)
+    top = win.hex.verticalScrollBar().value()
+    assert top > 0
+    win.compare.close_btn.click()
+    assert win.hex.verticalScrollBar().value() == top
+    assert win.statusBar().currentMessage() == ""
+    assert "compare" not in win.pos_label.text()
+    win.close()
+
+
+def test_force_is_a_check_box_that_goes_to_the_call(app, fake_session):
+    from PySide6.QtWidgets import QCheckBox
+
+    win = _window_with_chip(app)
+    assert isinstance(win.force, QCheckBox) and not win.force.isChecked()
+    fake_session.results["chip_id"] = _chip_id_ok()
+    win.do_id()
+    _wait_idle(app, win)
+    win.force.setChecked(True)
+    win.do_id()
+    _wait_idle(app, win)
+    assert [c[3]["force"] for c in fake_session.calls] == [False, True]
+    win.close()
+
+
+def _chip_id_ok():
+    from firestarter.api import ChipIdResult
+
+    return ChipIdResult(match=True, expected=0xDA08, detected=0xDA08)
+
+
+def test_pin_layout_button_sits_next_to_search(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    head = win.card.head
+    widgets = [head.itemAt(i).widget() for i in range(head.count())]
+    i, j = widgets.index(win.info_btn), widgets.index(win.search_btn)
+    assert abs(i - j) == 1
+    win.close()
+
+
+def _bench(monkeypatch, saved_port=None):
+    """Three boards: two Unos with firmware and a CH340 board without; probe without hardware."""
+    from dataclasses import replace
+
+    from firestarter_ui import programmers
+    from firestarter_ui.programmers import Programmer
+
+    found = [
+        Programmer("/dev/ttyACM0", "Arduino Uno", serial="A"),
+        Programmer("/dev/ttyACM1", "Arduino Uno", serial="B"),
+        Programmer("/dev/ttyUSB0", "USB serial board (CH340)"),
+    ]
+
+    def fake_probe(p):
+        if p.port == "/dev/ttyUSB0":
+            return replace(p, status=programmers.NO_FIRMWARE, detail="no response")
+        return replace(
+            p,
+            status=programmers.READY,
+            fw_version="3.3.2",
+            fw_board="uno",
+            hw_revision="Rev 2.1",
+            hw_detected="Rev 2.0-class",
+            hw_override=True,
+        )
+
+    monkeypatch.setattr(programmers, "discover", lambda: programmers.number_duplicates(found))
+    monkeypatch.setattr(programmers, "probe", fake_probe)
+
+
+def _finish_probe(app, win):
+    assert win.probe_thread is not None
+    win.probe_thread.wait(5000)
+    for _ in range(5):
+        app.processEvents()
+    assert win.probe_thread is None
+
+
+def test_programmer_list_names_numbers_and_marks(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    _bench(monkeypatch)
+    win = MainWindow()
+    win.settings.remove("port")
+    win._refresh_ports()
+    assert not win.refresh_btn.isEnabled()  # busy while probing
+    assert win.prog_card.facts()["Status"] == "Probing…"
+    _finish_probe(app, win)
+    items = [win.port.itemText(i) for i in range(win.port.count())]
+    assert items == [
+        "Arduino Uno 1",
+        "Arduino Uno 2",
+        "USB serial board (CH340) — no Firestarter firmware",
+        "Other port…",
+    ]
+    assert win.refresh_btn.isEnabled()
+    assert win.current_programmer().port == "/dev/ttyACM0"
+    assert win.prog_card.title.text() == "Arduino Uno 1"
+    assert win.prog_card.sub.text() == "/dev/ttyACM0"  # only the port under the name
+    facts = win.prog_card.facts()
+    assert facts["Firmware"] == "3.3.2"
+    assert facts["Hardware"] == "Rev 2.1 (override)"
+    assert facts["Detected"] == "Rev 2.0-class"
+    assert facts["Status"] == "Ready"
+    win.close()
+
+
+def test_programmer_list_restores_the_saved_port(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    _bench(monkeypatch)
+    win = MainWindow()
+    win.settings.setValue("port", "/dev/ttyACM1")
+    win._refresh_ports()
+    _finish_probe(app, win)
+    assert win.current_programmer().name == "Arduino Uno 2"
+    win.settings.remove("port")
+    win.close()
+
+
+def test_a_saved_board_without_firmware_gives_way_to_a_programmer(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    _bench(monkeypatch)
+    win = MainWindow()
+    win.settings.setValue("port", "/dev/ttyUSB0")
+    win._refresh_ports()
+    _finish_probe(app, win)
+    assert win.current_programmer().port == "/dev/ttyACM0"
+    win.settings.remove("port")
+    win.close()
+
+
+def test_no_programmer_found(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._refresh_ports()
+    assert win.probe_thread is None
+    assert [win.port.itemText(i) for i in range(win.port.count())] == ["Other port…"]
+    assert win.current_programmer() is None
+    assert win.prog_card.title.text() == "No programmer found"
+    win.close()
+
+
+def test_chip_operations_wait_for_the_probe(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    _bench(monkeypatch)
+    win = MainWindow()
+    win._load_chips()
+    win.open_chip_search()
+    win.picker.search.setText("W27C512")
+    win.picker.accept()
+    win._refresh_ports()
+    assert not win.btns["read"].isEnabled()
+    _finish_probe(app, win)
+    assert win.btns["read"].isEnabled()
+    win.close()
+
+
+# ---- chip operations through firestarter.api (a FakeSession, see conftest) ----
+
+
+def _window_with_chip(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+    win.set_chip(next(c for c in win.chips if c.part == "W27C512"))
+    return win
+
+
+def _wait_idle(app, win):
+    from PySide6.QtCore import QDeadlineTimer, QEventLoop
+
+    deadline = QDeadlineTimer(5000)
+    while win.worker is not None and not deadline.hasExpired():
+        app.processEvents(QEventLoop.AllEvents, 20)
+    app.processEvents()
+    assert win.worker is None
+
+
+def _log(win, level=None):
+    return [t for _, lv, t in win.log._lines if level is None or lv == level]
+
+
+def _outcome(bad_ranges, total=16):
+    from firestarter.api import CompareOutcome, CompareResult, MismatchRange
+
+    ranges = [MismatchRange(a, b, b - a + 1) for a, b in bad_ranges]
+    bad = sum(r.count for r in ranges)
+    result = CompareResult(
+        total=total,
+        compared=total,
+        compared_start=0,
+        compared_end=total - 1,
+        bad=bad,
+        ranges=ranges,
+        extra_ranges=0,
+        extra_bytes=0,
+        aborted=False,
+    )
+    return CompareOutcome(match=bad == 0, result=result)
+
+
+def _dialog(win, level, headline_start):
+    d = win.result_dialog
+    assert d is not None and d.isVisible()
+    assert d.outcome.level == level
+    assert d.headline.text().startswith(headline_start), d.headline.text()
+    return d
+
+
+def test_read_puts_the_bytes_into_the_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win.force.setChecked(True)
+    fake_session.results["read"] = bytes(range(32))
+    win.do_read()
+    assert win.busy() and win.cancel_btn.isVisibleTo(win)
+    _wait_idle(app, win)
+    method, port, args, kwargs = fake_session.calls[0]
+    assert (method, args, kwargs["force"]) == ("read", (win.current_chip().cli_name,), True)
+    assert win.hex.data() == bytes(range(32))
+    assert "W27C512 (read)" in win.file_label.text()
+    assert win.progress.value() == 100
+    d = _dialog(win, "ok", "Read complete")
+    assert d.subtitle.text() == f"W27C512 · {win.current_chip().manufacturer}"
+    assert "/dev/" not in d.subtitle.text() and "programmer" not in d.subtitle.text()
+    assert d.facts()["Size"] == "32 bytes"
+    assert any(t.startswith("Read: Read complete — Size: 32 bytes") for t in _log(win, "ok"))
+    assert win.btns["read"].isEnabled()
+    win.close()
+
+
+def test_verify_mismatch_shows_the_ranges_and_goes_to_the_first(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    fake_session.results["verify"] = _outcome([(4, 5), (9, 9)])
+    win.do_verify()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][2] == (win.current_chip().cli_name, bytes(16))
+    assert fake_session.calls[0][3]["full"] is True
+    d = _dialog(win, "error", "Verify failed")
+    assert d.facts()["Bad bytes"] == "3"
+    assert d.facts()["First difference"] == "0x000004"
+    assert d.details.isVisible()
+    assert "Mismatch 0x000004-0x000005 (2 bytes)" in d.details.toPlainText()
+    assert "Mismatch 0x000004-0x000005 (2 bytes)" in _log(win, "error")
+    d.buttons["goto"].click()
+    assert win.hex.cursor() == (4, 5)
+    assert not d.isVisible()
+    win.close()
+
+
+def test_blank_check_ok(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["blank_check"] = _outcome([])
+    win.do_blank()
+    _wait_idle(app, win)
+    d = _dialog(win, "ok", "The chip is blank")
+    assert d.details is None and "goto" not in d.buttons
+    win.close()
+
+
+def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
+    from firestarter.api import WriteResult
+
+    from firestarter_ui import dialogs
+
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01\x02", "buffer")
+    fake_session.results["write"] = WriteResult(verify=_outcome([], total=2), timing="0.1s")
+    win.do_write()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["verify"] is True
+    assert "write notice" in _log(win, "warn")
+    d = _dialog(win, "warn", "Write complete and verified")  # the notice is a warning
+    assert d.facts()["Verify"] == "OK"
+    assert "write notice" in d.details_text() and d.details is None  # short: shown as text
+    win.close()
+
+
+def test_errors_are_shown_by_type(app, fake_session):
+    from firestarter.api import OperationFailedError, RefusedError, SerialError
+
+    win = _window_with_chip(app)
+    fake_session.raises["blank_check"] = RefusedError("the start address is negative.")
+    win.do_blank()
+    _wait_idle(app, win)
+    d = _dialog(win, "warn", "Blank check refused")
+    assert d.facts()["Reason"] == "the start address is negative."
+    fake_session.raises["blank_check"] = OperationFailedError(
+        "Blank check of W27C512 failed", cause=SerialError("no programmer found")
+    )
+    win.do_blank()
+    _wait_idle(app, win)
+    from shiboken6 import isValid
+
+    assert win.result_dialog is not d and not isValid(d)  # the new result replaces the old
+    d = _dialog(win, "error", "Blank check failed")
+    assert "Cause: SerialError: no programmer found" in d.details_text()
+    assert win.btns["blank"].isEnabled()
+    win.close()
+
+
+def test_cancel_stops_the_operation(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    fake_session.gate = threading.Event()
+    win.do_read()
+    win.cancel_btn.click()
+    assert not win.cancel_btn.isEnabled()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    _dialog(win, "warn", "Read cancelled")
+    assert win.hex.data() == b""
+    assert win.btns["read"].isEnabled() and not win.cancel_btn.isVisibleTo(win)
+    win.close()
+
+
+def test_chip_id_ok(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["chip_id"] = _chip_id_ok()
+    win.do_id()
+    _wait_idle(app, win)
+    assert _dialog(win, "ok", "Chip ID OK").facts()["Chip ID"] == "0xDA08"
+    win.close()
+
+
+def test_chip_id_mismatch_offers_the_candidates(app, fake_session):
+    from firestarter.api import ChipIdResult
+
+    win = _window_with_chip(app)
+    other = next(c for c in win.chips if c.part == "27C256")
+    fake_session.results["chip_id"] = ChipIdResult(
+        match=False,
+        expected=0xDA08,
+        detected=0x8C,
+        candidates=[{"name": other.aliases, "manufacturer": other.manufacturer}],
+    )
+    win.do_id()
+    _wait_idle(app, win)
+    d = _dialog(win, "error", "Chip ID mismatch")
+    assert (d.facts()["Expected"], d.facts()["Read"]) == ("0xDA08", "0x008C")
+    assert [d.chip_list.item(i).text() for i in range(d.chip_list.count())] == [
+        f"27C256 — {other.manufacturer}"
+    ]
+    d.buttons["select"].click()
+    assert win.current_chip() == other
+    assert not d.isVisible()
+    win.close()
+
+
+def test_close_waits_for_a_running_operation(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    win.show()
+    fake_session.gate = threading.Event()
+    win.do_read()
+    assert win.close() is False  # cancelled, not closed: the thread still runs
+    assert win.isVisible() and win.worker.is_cancelling()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    assert not win.isVisible()  # closed when the thread finished
+
+
+def test_other_port_is_added_and_probed(app, fake_session, monkeypatch):
+    from firestarter.api import ProgrammerInfo
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import OTHER_PORT, MainWindow
+
+    fake_session.results["identify"] = ProgrammerInfo.from_identity(
+        "/dev/ttyS5", "3.3.2:uno", "Rev 2.2"
+    )
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: (" /dev/ttyS5 ", True))
+    win = MainWindow()
+    win.settings.remove("port")
+    win._refresh_ports()
+    win.port.setCurrentIndex(win.port.findData(OTHER_PORT))
+    win._programmer_picked()
+    _finish_probe(app, win)
+    assert [c[:2] for c in fake_session.calls] == [("identify", "/dev/ttyS5")]
+    assert [win.port.itemText(i) for i in range(win.port.count())] == [
+        "Arduino Uno",
+        "Other port…",
+    ]
+    assert win.current_programmer().port == "/dev/ttyS5"
+    assert win.prog_card.facts()["Hardware"] == "Rev 2.2"
+    win.settings.remove("port")
+    win.close()
+
+
+def test_other_port_cancelled_goes_back(app, monkeypatch):
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import OTHER_PORT, MainWindow
+
+    _bench(monkeypatch)
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("", False))
+    win = MainWindow()
+    win.settings.remove("port")
+    win._refresh_ports()
+    _finish_probe(app, win)
+    win.port.setCurrentIndex(1)
+    win._programmer_picked()
+    win.port.setCurrentIndex(win.port.findData(OTHER_PORT))
+    win._programmer_picked()
+    assert win.current_programmer().port == "/dev/ttyACM1"
+    win.settings.remove("port")
+    win.close()
+
+
+# ---- modal dialogs: a title and a close button, no minimize or maximize button ----
+
+
+def _no_min_max(widget):
+    flags = widget.windowFlags()
+    assert flags & Qt.WindowCloseButtonHint
+    assert not flags & Qt.WindowMinimizeButtonHint
+    assert not flags & Qt.WindowMaximizeButtonHint
+
+
+def test_the_app_dialogs_have_no_minimize_or_maximize_button(app, fake_session):
+    from firestarter_ui import pin_layout
+
+    win = _window_with_chip(app)
+    _no_min_max(win.picker)
+    dlg = pin_layout.show_pin_layout(win.current_chip(), win)
+    _no_min_max(dlg)
+    dlg.close()
+    fake_session.results["chip_id"] = _chip_id_ok()
+    win.do_id()
+    _wait_idle(app, win)
+    _no_min_max(win.result_dialog)
+    win.close()
+
+
+def test_the_question_boxes_have_no_minimize_or_maximize_button(app, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+
+    from firestarter_ui import dialogs
+
+    seen = []
+
+    def fake_exec(answer):
+        def run(self):
+            seen.append(self)
+            _no_min_max(self)
+            return answer
+
+        return run
+
+    monkeypatch.setattr(QInputDialog, "exec", fake_exec(QDialog.Accepted))
+    assert dialogs.get_text(None, "Go to", "Address:", "0x10") == ("0x10", True)
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec(QMessageBox.Yes))
+    assert dialogs.confirm(None, "Write chip", "Write?") is True
+    dialogs.warn(None, "Pin layout", "No pin layout.")
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec(QMessageBox.Cancel))
+    assert dialogs.confirm(None, "Erase chip", "Erase?", danger=True) is False
+    assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Cancel)
+    assert len(seen) == 4
+
+
+def _bench_rev(monkeypatch, revision):
+    """One programmer that reports ``revision``."""
+    from dataclasses import replace
+
+    from firestarter_ui import programmers
+    from firestarter_ui.programmers import Programmer
+
+    found = [Programmer("/dev/ttyACM0", "Arduino Uno")]
+    monkeypatch.setattr(programmers, "discover", lambda: found)
+    monkeypatch.setattr(
+        programmers,
+        "probe",
+        lambda p: replace(p, status=programmers.READY, fw_version="3.3.2", hw_revision=revision),
+    )
+
+
+def _chip(win, part):
+    return next(c for c in win.chips if c.part == part)
+
+
+def test_the_programmer_panel_shows_the_jumpers_of_the_chip(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    _bench_rev(monkeypatch, "Rev 2.3")
+    win = MainWindow()
+    win.settings.remove("chip")
+    win._load_chips()
+    win.set_chip(None)
+    win._refresh_ports()
+    _finish_probe(app, win)
+    view = win.jumpers
+    assert view.isVisibleTo(win)
+    (jp4,) = view.settings.headers
+    assert jp4.bridge is None and view.instructions() == [""]  # no chip: empty pins
+    win.set_chip(_chip(win, "27C256"))
+    assert view.settings.chip == win.current_chip().cli_name
+    assert view.instructions() == ["Fit the jumper toward the board edge."]
+    assert view.drawings[0].header.bridge == view.drawings[0].header.pins[1].name
+    win.set_chip(None)
+    assert view.settings.chip is None
+    win.close()
+
+
+@pytest.mark.parametrize(
+    ("revision", "names"),
+    [
+        ("Rev 1", ["JP2", "JP1", "JP3"]),
+        ("Rev 2.0-class", ["JP4"]),
+        ("Rev 2.2", ["JP4"]),
+    ],
+)
+def test_the_revision_picks_the_headers(app, monkeypatch, revision, names):
+    from firestarter.api import HeaderShape
+
+    from firestarter_ui.app import MainWindow
+
+    _bench_rev(monkeypatch, revision)
+    win = MainWindow()
+    win.settings.remove("chip")
+    win._refresh_ports()
+    _finish_probe(app, win)
+    assert [h.name for h in win.jumpers.settings.headers] == names
+    shape = win.jumpers.settings.headers[0].shape
+    expected = {"Rev 1": HeaderShape.COLUMN, "Rev 2.0-class": HeaderShape.PAIR}
+    assert shape is expected.get(revision, HeaderShape.CORNER)
+    win.close()
+
+
+def test_no_jumpers_without_a_known_revision(app, monkeypatch):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()  # no programmer found
+    assert win.jumpers.settings is None and not win.jumpers.isVisibleTo(win)
+    win.close()
+    _bench_rev(monkeypatch, "rev_unknown")
+    win = MainWindow()
+    win._refresh_ports()
+    _finish_probe(app, win)
+    assert win.jumpers.settings is None and not win.jumpers.isVisibleTo(win)
+    win.close()
+
+
+def _fresh_window(app):
+    from firestarter_ui.app import MainWindow
+
+    s = MainWindow().settings
+    for key in ("log/collapsed", "log/sizes", "log/filter"):
+        s.remove(key)
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+    return win
+
+
+def test_the_log_collapses_to_its_bar_and_comes_back(app):
+    win = _fresh_window(app)
+    log = win.log
+    before = win.vsplit.sizes()
+    assert not log.is_collapsed() and win.log_act.isChecked()
+    log.toggle.click()
+    assert log.is_collapsed() and log.view.isHidden() and not log.bar.isHidden()
+    assert not win.log_act.isChecked()
+    assert win.vsplit.sizes()[1] <= log.bar_height() + 1
+    win.log_act.trigger()  # View → Show log
+    assert not log.is_collapsed() and win.log_act.isChecked()
+    assert win.vsplit.sizes() == before
+    win.close()
+
+
+def test_the_log_state_comes_back_after_a_restart(app):
+    from firestarter_ui.app import MainWindow
+    from firestarter_ui.log_panel import WARNING
+
+    win = _fresh_window(app)
+    win.vsplit.setSizes([400, 300])
+    win._save_log_sizes()
+    win.log.filter.setCurrentIndex(WARNING)
+    win.log.set_collapsed(True)
+    win.close()
+    again = MainWindow()
+    assert again.log.is_collapsed()
+    assert again.log.filter.currentIndex() == WARNING
+    again.log.set_collapsed(False)
+    assert again.settings.value("log/collapsed") in (False, "false")
+    again.close()
+
+
+def test_the_levels_have_log_level_names(app):
+    from firestarter_ui.log_panel import INFO
+
+    win = _fresh_window(app)
+    names = [win.log.filter.itemText(i) for i in range(win.log.filter.count())]
+    assert names == ["Debug", "Info", "Warning", "Error"]
+    assert win.log.filter.currentIndex() == INFO
+    win.close()
+
+
+def test_the_collapsed_bar_shows_the_last_problem(app):
+    from firestarter_ui.log_panel import LOG_COLORS
+
+    win = _fresh_window(app)
+    log = win.log
+    log.clear()
+    log.set_collapsed(True)
+    log.add("Chip ID: 0x1234")
+    assert log.last.full_text() == "" and log.last.isHidden()
+    log.add("VPP is 0.4 V above the target", "warn", "10:00:01")
+    log.add("Read done")  # an info line does not replace the warning
+    assert log.last.full_text() == "VPP is 0.4 V above the target"  # no time on the bar
+    assert LOG_COLORS["warn"] in log.last.styleSheet()
+    assert not log.last.isHidden()
+    log.add("Verify: 3 bytes differ", "error", "10:00:02")
+    assert log.last.full_text() == "Verify: 3 bytes differ"
+    assert LOG_COLORS["error"] in log.last.styleSheet()
+    log.add("SerialComm WARNING: retry", "debug")  # the package log does not count
+    assert "Verify" in log.last.full_text()
+
+    log.last.clicked.emit()  # a click on the message opens the log
+    assert not log.is_collapsed() and log.last.isHidden()
+    log.set_collapsed(True)
+    assert not log.last.isHidden()
+    log.clear()
+    assert log.last.full_text() == "" and log.last.isHidden()
+    log.set_collapsed(False)
+    win.close()
+
+
+def test_the_log_shows_milliseconds(app):
+    import re
+    import time
+    from types import SimpleNamespace
+
+    win = _fresh_window(app)
+    log = win.log
+    log.clear()
+    log.add("Read done")
+    assert re.match(r"^\d\d:\d\d:\d\d\.\d{3}  Read done$", log.view.toPlainText())
+    t = time.mktime((2026, 12, 22, 14, 3, 27, 0, 0, -1)) + 0.042
+    log.add_line(SimpleNamespace(level="debug", source="SerialComm", text="sent", time=t))
+    assert _log(win, "debug") == ["SerialComm: sent"]
+    assert log._lines[-1][0] == "14:03:27.042"
+    log.clear()
+    win.close()
+
+
+def test_a_long_problem_is_cut_to_the_bar(app):
+    win = _fresh_window(app)
+    log = win.log
+    width = win.width()
+    log.set_collapsed(True)
+    log.add("x" * 2000, "error")
+    app.processEvents()
+    assert win.width() == width
+    assert log.last.text().endswith("…") and len(log.last.text()) < 2000
+    assert "x" * 2000 in log.last.toolTip()
+    log.set_collapsed(False)
+    win.close()
+
+
+def test_the_splitter_keeps_the_log(app):
+    win = _fresh_window(app)
+    assert not win.vsplit.childrenCollapsible()
+    win.close()
+
+
+def test_debug_shows_the_package_log_and_runs_verbose(app, fake_session):
+    import logging
+
+    from firestarter_ui.log_panel import DEBUG, INFO
+
+    win = _window_with_chip(app)
+    win.log.filter.setCurrentIndex(INFO)
+    root_level = logging.getLogger().level
+    logging.getLogger("SerialComm").debug("not captured")
+    win.log.filter.setCurrentIndex(DEBUG)
+    assert win.log.debug and win._detach_log is not None
+    logging.getLogger("SerialComm").debug("sent 58 bytes")
+    logging.getLogger("RURP").warning("VPP low")
+    app.processEvents()
+    debug = _log(win, "debug")
+    assert "SerialComm: sent 58 bytes" in debug and "RURP WARNING: VPP low" in debug
+    assert not any("not captured" in t for t in _log(win))
+    assert "sent 58 bytes" in win.log.view.toPlainText()
+
+    fake_session.results["read"] = b"\x00" * 16
+    win.do_read()
+    _wait_idle(app, win)
+    assert fake_session.made[-1].verbose is True
+
+    win.log.filter.setCurrentIndex(INFO)  # leaving Debug detaches and hides the debug lines
+    assert win._detach_log is None and not win.log.debug
+    assert logging.getLogger().level == root_level
+    assert "sent 58 bytes" not in win.log.view.toPlainText()
+    logging.getLogger("SerialComm").debug("after")
+    app.processEvents()
+    assert not any("after" in t for t in _log(win, "debug"))
+    win.do_read()
+    _wait_idle(app, win)
+    assert fake_session.made[-1].verbose is False
+    win.close()
+
+
+def test_closing_the_window_detaches_the_debug_log(app):
+    import logging
+
+    from firestarter_ui.log_panel import DEBUG
+
+    win = _fresh_window(app)
+    handlers = len(logging.getLogger().handlers)
+    win.log.filter.setCurrentIndex(DEBUG)
+    assert len(logging.getLogger().handlers) == handlers + 1
+    win.close()
+    assert win._detach_log is None
+    assert len(logging.getLogger().handlers) == handlers
+    win.settings.remove("log/filter")  # the next window starts without Debug

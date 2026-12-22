@@ -61,10 +61,6 @@ def apply(app: QApplication, name: str) -> None:
         }}
         QPushButton:hover, QToolButton:hover {{ border-color: {ACCENT}; }}
         QPushButton:disabled, QToolButton:disabled {{ color: {t["muted"]}; }}
-        QPushButton#primary {{
-            background: {ACCENT}; border-color: {ACCENT}; color: white; font-weight: 600;
-        }}
-        QPushButton#primary:disabled {{ background: {t["border"]}; border-color: {t["border"]}; }}
         QPushButton#danger:hover {{ border-color: #e5484d; color: #e5484d; }}
         QTableView {{
             background: {t["base"]}; alternate-background-color: {t["alt"]};
@@ -83,6 +79,15 @@ def apply(app: QApplication, name: str) -> None:
             background: {t["card"]}; border: 1px solid {t["border"]}; border-radius: 10px;
         }}
         QLabel#muted {{ color: {t["muted"]}; }}
+        QCheckBox {{ spacing: 6px; }}
+        QCheckBox:checked {{ color: {ACCENT}; font-weight: 600; }}
+        QCheckBox::indicator {{
+            width: 14px; height: 14px; border-radius: 3px;
+            border: 1px solid {t["muted"]}; background: {t["base"]};
+        }}
+        QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+        QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+        QCheckBox::indicator:disabled {{ border-color: {t["border"]}; }}
         QLabel#title {{ font-size: 20px; font-weight: 700; }}
         QLabel#badge {{
             background: {t["alt"]}; border: 1px solid {t["border"]};
@@ -94,6 +99,10 @@ def apply(app: QApplication, name: str) -> None:
         QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
         QTabWidget::pane {{ border: none; }}
         QSplitter::handle {{ background: transparent; }}
+        QSplitter::handle:vertical {{
+            background: {t["border"]}; margin: 3px 0px; border-radius: 1px;
+        }}
+        QSplitter::handle:vertical:hover {{ background: {ACCENT}; }}
         QStatusBar {{ color: {t["muted"]}; }}
         QMenuBar {{ background: {t["window"]}; }}
         QScrollBar:vertical {{ background: transparent; width: 12px; }}

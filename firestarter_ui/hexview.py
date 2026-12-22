@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+
 from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -12,7 +14,14 @@ from PySide6.QtGui import (
     QPainter,
     QPalette,
 )
-from PySide6.QtWidgets import QAbstractScrollArea
+from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QHBoxLayout,
+    QLabel,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 BYTES_PER_ROW = 16
 GROUP = 8  # extra gap after this many bytes
@@ -29,6 +38,7 @@ class HexView(QAbstractScrollArea):
         super().__init__(parent)
         self._data = b""
         self._other: bytes | None = None
+        self._min_rows = 0  # scroll at least this many rows (keeps two views in step)
         self._base = 0
         self._anchor = 0
         self._cursor = 0
@@ -91,6 +101,18 @@ class HexView(QAbstractScrollArea):
         self.viewport().update()
         self._emit()
 
+    def cursor(self) -> tuple[int, int]:
+        """Return ``(anchor, cursor)``: the selection as the user made it."""
+        return self._anchor, self._cursor
+
+    def set_selection(self, anchor: int, cursor: int) -> None:
+        """Set the selection, clamped to this view's data. Does not scroll."""
+        last = max(len(self._data) - 1, 0)
+        self._anchor = max(0, min(anchor, last))
+        self._cursor = max(0, min(cursor, last))
+        self.viewport().update()
+        self._emit()
+
     def find(self, needle: bytes, forward: bool = True) -> bool:
         if not needle or not self._data:
             return False
@@ -137,12 +159,17 @@ class HexView(QAbstractScrollArea):
     def _rows(self) -> int:
         return (len(self._data) + BYTES_PER_ROW - 1) // BYTES_PER_ROW
 
+    def set_min_rows(self, rows: int) -> None:
+        """Scroll as if the data had at least ``rows`` rows, to match a longer view."""
+        self._min_rows = rows
+        self._update_scrollbar()
+
     def _update_scrollbar(self) -> None:
         self._measure()
         vp = self.viewport()
         visible = max(1, (vp.height() - self._header_h) // self._rh)
         bar = self.verticalScrollBar()
-        bar.setRange(0, max(0, self._rows() - visible))
+        bar.setRange(0, max(0, max(self._rows(), self._min_rows) - visible))
         bar.setPageStep(visible)
         h = self.horizontalScrollBar()
         h.setRange(0, max(0, self._width - vp.width()))
@@ -309,3 +336,178 @@ class HexView(QAbstractScrollArea):
                 Qt.AlignCenter,
                 "No data loaded\nRead a chip or open a .bin file",
             )
+
+
+class CompareView(QWidget):
+    """The buffer and an optional compare file, side by side.
+
+    ``left`` holds the buffer. With a reference set, ``right`` shows the reference, both views
+    mark the bytes that differ, and scrolling and the selection stay in step. Without a
+    reference, only ``left`` shows.
+    """
+
+    cursor_changed = Signal(int, int)  # offset, selection length (-1 when no data)
+    reference_changed = Signal()
+    HEADER_H = 22  # height of the pane headers
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.left = HexView()
+        self.left.setObjectName("hex")
+        self.right = HexView()
+        self.right.setObjectName("hex")
+        self._ref: bytes | None = None
+        self._ref_label = ""
+        self._diffs: list[int] = []
+        self._pos = 0
+        self._fresh = True
+        self._syncing = False
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lpane = QWidget()
+        ll = QVBoxLayout(lpane)
+        ll.setContentsMargins(0, 0, 0, 0)
+        self.left_header = QLabel()
+        self.left_header.setObjectName("muted")
+        self.left_header.setFixedHeight(self.HEADER_H)  # same as the right header: rows line up
+        self.left_header.hide()
+        ll.addWidget(self.left_header)
+        ll.addWidget(self.left)
+        self.right_pane = QWidget()
+        rl = QVBoxLayout(self.right_pane)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rhead_w = QWidget()
+        rhead_w.setFixedHeight(self.HEADER_H)
+        rhead = QHBoxLayout(rhead_w)
+        rhead.setContentsMargins(0, 0, 0, 0)
+        self.right_header = QLabel()
+        self.right_header.setObjectName("muted")
+        rhead.addWidget(self.right_header, 1)
+        self.close_btn = QToolButton()
+        self.close_btn.setText("×")
+        self.close_btn.setToolTip("Close the comparison")
+        self.close_btn.setAutoRaise(True)
+        self.close_btn.setStyleSheet("padding: 0px;")
+        self.close_btn.setFixedSize(self.HEADER_H, self.HEADER_H)
+        self.close_btn.clicked.connect(lambda: self.set_reference(None))
+        rhead.addWidget(self.close_btn)
+        rl.addWidget(rhead_w)
+        rl.addWidget(self.right)
+        self.right_pane.hide()
+        lay.addWidget(lpane, 1)
+        lay.addWidget(self.right_pane, 1)
+
+        for a, b in ((self.left, self.right), (self.right, self.left)):
+            a.verticalScrollBar().valueChanged.connect(b.verticalScrollBar().setValue)
+            a.horizontalScrollBar().valueChanged.connect(b.horizontalScrollBar().setValue)
+        self.left.cursor_changed.connect(lambda o, n: self._moved(self.left, self.right, o, n))
+        self.right.cursor_changed.connect(lambda o, n: self._moved(self.right, self.left, o, n))
+
+    # ---- reference ----------------------------------------------------
+    def has_reference(self) -> bool:
+        return self._ref is not None
+
+    def reference(self) -> bytes | None:
+        return self._ref
+
+    def set_reference(self, data: bytes | None, label: str = "") -> None:
+        """Show ``data`` beside the buffer, or close the comparison with None."""
+        self._ref = None if data is None else bytes(data)
+        self._ref_label = label
+        self.left.set_compare(self._ref)
+        top = self.left.verticalScrollBar().value()
+        self._syncing = True  # loading the reference must not move the buffer's cursor
+        try:
+            if self._ref is None:
+                self.right.set_data(b"")
+                self.right.set_compare(None)
+                self.right_pane.hide()
+                self.left_header.hide()
+            else:
+                self.right.set_data(self._ref)
+                anchor, cursor = self.left.cursor()
+                self.right.set_selection(anchor, cursor)
+                self.right_pane.show()
+                self.left_header.show()
+        finally:
+            self._syncing = False
+        self.buffer_changed()
+        self.left.verticalScrollBar().setValue(top)  # stay where the user was
+        self.reference_changed.emit()
+
+    def buffer_changed(self, label: str | None = None) -> None:
+        """Call after ``left.set_data``: the marks and the count follow the new buffer."""
+        if label is not None:
+            self.left_header.setText(f"Buffer: {label}")
+        elif not self.left_header.text():
+            self.left_header.setText("Buffer")
+        self._pos = self.left.cursor()[1]
+        self._fresh = True  # the next jump may land on the byte at the cursor itself
+        if self._ref is None:
+            self._diffs = []
+            self.left.set_min_rows(0)
+            return
+        self.right.set_compare(self.left.data())
+        self.left.set_compare(self._ref)
+        self._diffs = self.left.diff_offsets()
+        rows = (max(len(self.left.data()), len(self._ref)) + BYTES_PER_ROW - 1) // BYTES_PER_ROW
+        self.left.set_min_rows(rows)
+        self.right.set_min_rows(rows)
+        self.right.verticalScrollBar().setValue(self.left.verticalScrollBar().value())
+        k = len(self._diffs)
+        self.right_header.setText(
+            f"Compare: {self._ref_label} · {len(self._ref):,} bytes · "
+            + ("no differences" if k == 0 else f"{k:,} difference{'s' if k != 1 else ''}")
+        )
+
+    def diff_offsets(self) -> list[int]:
+        return list(self._diffs)
+
+    def diff_index(self, offset: int) -> int:
+        """Return the 1-based number of the difference at ``offset``."""
+        return bisect_left(self._diffs, offset) + 1
+
+    # ---- navigation ---------------------------------------------------
+    def next_diff(self, forward: bool = True) -> int | None:
+        """Go to the next (or previous) difference and return its offset; wraps at the ends.
+
+        The position is kept here, not in a view, so offsets past the end of the shorter
+        file are reached too.
+        """
+        diffs = self._diffs
+        if not diffs:
+            return None
+        here = self._pos
+        if self._fresh:
+            here += -1 if forward else 1
+        if forward:
+            target = next((d for d in diffs if d > here), diffs[0])
+        else:
+            target = next((d for d in reversed(diffs) if d < here), diffs[-1])
+        self._syncing = True
+        try:
+            self.left.goto(target)
+            self.right.goto(target)
+        finally:
+            self._syncing = False
+        self._pos = target
+        self._fresh = False
+        self.cursor_changed.emit(target, 1)
+        return target
+
+    def _moved(self, source: HexView, other: HexView, offset: int, length: int) -> None:
+        if self._syncing:
+            return
+        if self._ref is None and source is self.right:
+            return  # the hidden reference view (cleared on close)
+        anchor, cursor = source.cursor()
+        if self._ref is not None:
+            self._syncing = True
+            try:
+                other.set_selection(anchor, cursor)
+            finally:
+                self._syncing = False
+        self._pos = cursor
+        self._fresh = False
+        self.cursor_changed.emit(offset, length)

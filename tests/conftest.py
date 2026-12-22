@@ -1,0 +1,99 @@
+"""Keep every test off the real USB bus and the real programmer.
+
+No board is found, so no port is probed, and every ``firestarter.api.Session`` the UI makes is
+a ``FakeSession``. A test sets ``FakeSession.results`` / ``FakeSession.raises`` to steer it.
+"""
+
+import threading
+
+import pytest
+
+
+class FakeSession:
+    """Stands in for ``firestarter.api.Session``: records each call, opens no port.
+
+    ``results[method]`` is the value to return, ``raises[method]`` the exception to raise.
+    A chip operation reports progress 0 %, 50 % and 100 %; it checks ``cancel`` after 50 %,
+    and ``gate`` (if set) holds it there until a test lets it go on.
+    """
+
+    calls: list = []
+    made: list = []  # every FakeSession made, in order
+    results: dict = {}
+    raises: dict = {}
+    gate: threading.Event | None = None
+
+    def __init__(self, port=None, db=None, verbose=False):
+        self.port = port
+        self.verbose = verbose
+        FakeSession.made.append(self)
+
+    def _call(self, method, *args, on_progress=None, cancel=None, on_notice=None, **kwargs):
+        from firestarter.api import Notice, OperationCancelled, Progress
+
+        FakeSession.calls.append((method, self.port, args, kwargs))
+        if on_notice is not None:
+            on_notice(Notice("warning", "test", f"{method} notice"))
+        if on_progress is not None:
+            on_progress(Progress(method, 0, 100))
+            on_progress(Progress(method, 50, 100))
+        if FakeSession.gate is not None:
+            FakeSession.gate.wait(5)
+        if cancel is not None and cancel.is_set():
+            raise OperationCancelled(f"{method} cancelled")
+        if on_progress is not None:
+            on_progress(Progress(method, 100, 100))
+        if method in FakeSession.raises:
+            raise FakeSession.raises[method]
+        return FakeSession.results.get(method)
+
+    def identify(self):
+        return self._call("identify")
+
+    def read(self, chip, **kw):
+        return self._call("read", chip, **kw)
+
+    def write(self, chip, data, **kw):
+        return self._call("write", chip, data, **kw)
+
+    def verify(self, chip, data, **kw):
+        return self._call("verify", chip, data, **kw)
+
+    def blank_check(self, chip, **kw):
+        return self._call("blank_check", chip, **kw)
+
+    def chip_id(self, chip, **kw):
+        return self._call("chip_id", chip, **kw)
+
+    def erase(self, chip, **kw):
+        return self._call("erase", chip, **kw)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _own_settings(tmp_path_factory):
+    """Keep the window's QSettings (port, chip, log state) out of the user's real settings."""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        return
+    path = str(tmp_path_factory.mktemp("settings"))
+    for fmt in (QSettings.NativeFormat, QSettings.IniFormat):
+        QSettings.setPath(fmt, QSettings.UserScope, path)
+
+
+@pytest.fixture(autouse=True)
+def _no_hardware(monkeypatch):
+    from firestarter_ui import programmers, worker
+
+    monkeypatch.setattr(programmers, "discover", lambda: [])
+    monkeypatch.setattr(worker, "make_session", FakeSession)
+    FakeSession.calls = []
+    FakeSession.made = []
+    FakeSession.results = {}
+    FakeSession.raises = {}
+    FakeSession.gate = None
+
+
+@pytest.fixture
+def fake_session():
+    return FakeSession

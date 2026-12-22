@@ -4,160 +4,42 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 import time
 from collections.abc import Callable
-from html import escape
+from dataclasses import replace
+from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
-    QFrame,
-    QGridLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
-    QLineEdit,
     QMainWindow,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
-    QTableView,
-    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from firestarter_ui import theme
-from firestarter_ui.chips import (
-    ALL,
-    Chip,
-    ChipFilter,
-    ChipModel,
-    format_size,
-    load_chips,
-)
-from firestarter_ui.hexview import HexView
-from firestarter_ui.runner import Runner, classify
+from firestarter_ui import dialogs, pin_layout, programmers, results, theme, worker
+from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
+from firestarter_ui.chip_picker import ChipPicker
+from firestarter_ui.chips import Chip, load_chips
+from firestarter_ui.hexview import CompareView
+from firestarter_ui.jumper_view import JumperView
+from firestarter_ui.log_panel import LogBridge, LogPanel
+from firestarter_ui.result_dialog import ResultDialog
 
-LOG_COLORS = {"error": "#e5484d", "warn": "#f5a524", "ok": "#30a46c", "info": None}
-
-
-class LogPanel(QWidget):
-    def __init__(self) -> None:
-        super().__init__()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        bar = QHBoxLayout()
-        bar.addWidget(QLabel("<b>Log</b>"))
-        bar.addStretch()
-        self.filter = QComboBox()
-        self.filter.addItems(["All", "Warnings+", "Errors"])
-        self.filter.currentIndexChanged.connect(self._refilter)
-        clear = QPushButton("Clear")
-        clear.clicked.connect(self.clear)
-        save = QPushButton("Save…")
-        save.clicked.connect(self._save)
-        for w in (self.filter, clear, save):
-            bar.addWidget(w)
-        lay.addLayout(bar)
-        self.view = QTextEdit()
-        self.view.setReadOnly(True)
-        self.view.setLineWrapMode(QTextEdit.NoWrap)
-        font = self.view.font()
-        font.setFamily("monospace")
-        font.setStyleHint(font.StyleHint.Monospace)
-        self.view.setFont(font)
-        lay.addWidget(self.view)
-        self._lines: list[tuple[str, str, str]] = []
-
-    def add(self, text: str, level: str | None = None, stamp: str | None = None) -> None:
-        level = level or classify(text)
-        stamp = stamp or time.strftime("%H:%M:%S")
-        self._lines.append((stamp, level, text))
-        if self._visible(level):
-            self._append(stamp, level, text)
-
-    def _visible(self, level: str) -> bool:
-        mode = self.filter.currentIndex()
-        return (
-            mode == 0
-            or (mode == 1 and level in ("warn", "error"))
-            or (mode == 2 and level == "error")
-        )
-
-    def _append(self, stamp: str, level: str, text: str) -> None:
-        color = LOG_COLORS.get(level)
-        body = escape(text)
-        if color:
-            body = f'<span style="color:{color}">{body}</span>'
-        self.view.append(f'<span style="color:#8b92a3">{stamp}</span>&nbsp; {body}')
-
-    def _refilter(self) -> None:
-        self.view.clear()
-        for stamp, level, text in self._lines:
-            if self._visible(level):
-                self._append(stamp, level, text)
-
-    def clear(self) -> None:
-        self._lines.clear()
-        self.view.clear()
-
-    def _save(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save log", "firestarter.log")
-        if path:
-            with open(path, "w") as fh:
-                fh.write("\n".join(f"{s} {t}" for s, _, t in self._lines) + "\n")
-
-
-class ChipCard(QFrame):
-    def __init__(self) -> None:
-        super().__init__()
-        self.setObjectName("card")
-        lay = QVBoxLayout(self)
-        self.title = QLabel("Select a chip")
-        self.title.setObjectName("title")
-        self.sub = QLabel("Search the list on the left and pick the chip in your socket.")
-        self.sub.setObjectName("muted")
-        self.sub.setWordWrap(True)
-        lay.addWidget(self.title)
-        lay.addWidget(self.sub)
-        self.grid = QGridLayout()
-        lay.addLayout(self.grid)
-        self._chip: Chip | None = None
-
-    def show_chip(self, chip: Chip | None) -> None:
-        self._chip = chip
-        while self.grid.count():
-            w = self.grid.takeAt(0).widget()
-            w.setParent(None)
-            w.deleteLater()
-        if chip is None:
-            self.title.setText("Select a chip")
-            return
-        self.title.setText(chip.part)
-        extra = chip.aliases.replace(",", ", ")
-        self.sub.setText(
-            f"{chip.manufacturer} · {chip.kind}" + (f" · also {extra}" if "," in extra else "")
-        )
-        facts = [
-            ("Capacity", format_size(chip.size)),
-            ("Pins", f"DIP-{chip.pins}"),
-            ("VCC", f"{chip.vcc_mv / 1000:g} V"),
-            ("VPP", f"{chip.vpp_mv / 1000:g} V" if chip.vpp_mv else "none"),
-            ("Pinout", chip.pinout),
-            ("Protocol", f"0x{chip.protocol:02X}"),
-        ]
-        for i, (k, v) in enumerate(facts):
-            key = QLabel(k)
-            key.setObjectName("muted")
-            self.grid.addWidget(key, i // 3 * 2, i % 3)
-            self.grid.addWidget(QLabel(f"<b>{escape(v)}</b>"), i // 3 * 2 + 1, i % 3)
+NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
+NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
+Builder = Callable[[results.Run, Any], results.Result]
+OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
 
 
 class MainWindow(QMainWindow):
@@ -166,20 +48,29 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Firestarter")
         self.resize(1360, 860)
         self.settings = QSettings("firestarter", "firestarter-gui")
-        self.runner = Runner(self)
-        self.runner.line.connect(self._on_line)
-        self.runner.progress.connect(lambda v: self.progress.setValue(v))
-        self.runner.started.connect(lambda a: self.log.add("$ " + " ".join(a), "info"))
-        self.runner.finished.connect(self._on_finished)
-        self._after: Callable[[], None] | None = None
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="firestarter-gui-")
-        self._file: str | None = None
+        self.worker: worker.OperationWorker | None = None
+        self._build: Builder | None = None
+        self._run: results.Run | None = None
+        self._notices: list[tuple[str, str]] = []
+        self._started = 0.0
+        self.result_dialog: ResultDialog | None = None
+        self._closing = False
+        self.db: Any = None  # the firestarter EpromDatabase, shared by the chip list and sessions
+        self.chips: list[Chip] = []
+        self._chip: Chip | None = None
+        self.picker: ChipPicker | None = None
+        self.programmers: list[programmers.Programmer] = []
+        self.probe_thread: programmers.ProbeThread | None = None
+        self._port_index = -1  # the programmer list entry to go back to from "Other port…"
+        self._detach_log: Callable[[], None] | None = None  # set while the Debug log is on
+        self._log_sizes: list[int] = []  # the split sizes before the log was collapsed
 
         self._build_actions()
         self._build_ui()
+        self._restore_log()
         self.log.add("Loading chip database…", "info")
         QTimer.singleShot(0, self._load_chips)
-        self._refresh_ports()
+        QTimer.singleShot(0, self._refresh_ports)
         self._set_enabled()
 
     # ---- construction -------------------------------------------------
@@ -198,62 +89,39 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(act("&Quit", self.close, "Ctrl+Q"))
         v = self.menuBar().addMenu("&View")
-        v.addAction(act("Focus chip search", lambda: self.search.setFocus(), "Ctrl+K"))
+        v.addAction(act("Search chips…", self.open_chip_search, "Ctrl+K"))
         v.addAction(act("Go to address…", self.goto_address, "Ctrl+G"))
         v.addAction(act("Find bytes…", self.find_bytes, "Ctrl+F"))
         v.addAction(act("Toggle dark / light", self.toggle_theme))
+        v.addSeparator()
+        self.log_act = act("Show log", self._toggle_log, "Ctrl+L")
+        self.log_act.setCheckable(True)
+        self.log_act.setChecked(True)
+        v.addAction(self.log_act)
         t = self.menuBar().addMenu("&Tools")
-        self.info_act = act("Chip info…", self.show_chip_info, "Ctrl+I")
+        self.info_act = act("Pin layout…", self.show_pin_layout, "Ctrl+I")
         t.addAction(self.info_act)
         t.addAction(act("Compare with file…", self.compare_file))
-        t.addAction(act("Clear comparison", lambda: self.hex.set_compare(None)))
+        t.addAction(act("Clear comparison", lambda: self.compare.set_reference(None)))
 
     def _build_ui(self) -> None:
-        # left: chip browser
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(12, 12, 6, 12)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search chips — e.g. 27c256, atmel, flash…   (Ctrl+K)")
-        self.search.setClearButtonEnabled(True)
-        ll.addWidget(self.search)
-        frow = QHBoxLayout()
-        self.kind = QComboBox()
-        self.pins = QComboBox()
-        frow.addWidget(self.kind)
-        frow.addWidget(self.pins)
-        ll.addLayout(frow)
-        self.table = QTableView()
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionBehavior(QTableView.SelectRows)
-        self.table.setSelectionMode(QTableView.SingleSelection)
-        self.table.setEditTriggers(QTableView.NoEditTriggers)
-        self.table.verticalHeader().hide()
-        self.table.setShowGrid(False)
-        self.table.setSortingEnabled(True)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        ll.addWidget(self.table)
-        self.count = QLabel()
-        self.count.setObjectName("muted")
-        ll.addWidget(self.count)
-
         # right: device bar, chip card, hex, log
         right = QWidget()
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(6, 12, 12, 12)
+        rl.setContentsMargins(12, 12, 12, 12)
         dev = QHBoxLayout()
         dev.addWidget(QLabel("Programmer"))
         self.port = QComboBox()
         self.port.setMinimumWidth(220)
+        self.port.setSizeAdjustPolicy(QComboBox.AdjustToContents)  # names with a mark fit
         dev.addWidget(self.port)
-        refresh = QToolButton()
-        refresh.setText("⟳")
-        refresh.setToolTip("Rescan serial ports")
-        refresh.clicked.connect(self._refresh_ports)
-        dev.addWidget(refresh)
-        hw = QPushButton("Hardware info")
-        hw.clicked.connect(lambda: self.run(["hw"]))
-        dev.addWidget(hw)
+        self.port.currentIndexChanged.connect(self._show_programmer)
+        self.port.activated.connect(self._programmer_picked)
+        self.refresh_btn = QToolButton()
+        self.refresh_btn.setText("⟳")
+        self.refresh_btn.setToolTip("Find and probe the connected programmers")
+        self.refresh_btn.clicked.connect(self._refresh_ports)
+        dev.addWidget(self.refresh_btn)
         dev.addStretch()
         theme_btn = QToolButton()
         theme_btn.setText("◐")
@@ -262,13 +130,27 @@ class MainWindow(QMainWindow):
         dev.addWidget(theme_btn)
         rl.addLayout(dev)
 
-        self.card = ChipCard()
+        self.prog_card = InfoCard(NO_PROGRAMMER_HINT, "No programmer found", columns=5)
+        self.jumpers = JumperView()
+        self.prog_card.head.addWidget(self.jumpers, 0, Qt.AlignVCenter)
+        rl.addWidget(self.prog_card)
+
+        self.card = ChipCard(NO_CHIP_HINT, columns=5)
+        self.search_btn = QPushButton("Search chips…")
+        self.search_btn.setToolTip("Find the chip in your socket (Ctrl+K)")
+        self.search_btn.setEnabled(False)
+        self.search_btn.clicked.connect(self.open_chip_search)
+        self.info_btn = QPushButton("Pin layout")
+        self.info_btn.setToolTip("Show the pin layout of the chip (Ctrl+I)")
+        self.info_btn.clicked.connect(self.show_pin_layout)
+        self.card.head.addWidget(self.info_btn, 0, Qt.AlignVCenter)
+        self.card.head.addWidget(self.search_btn, 0, Qt.AlignVCenter)
         rl.addWidget(self.card)
 
         acts = QHBoxLayout()
         self.btns: dict[str, QPushButton] = {}
         for key, label, name in [
-            ("read", "Read chip", "primary"),
+            ("read", "Read chip", ""),
             ("write", "Write to chip", ""),
             ("verify", "Verify", ""),
             ("blank", "Blank check", ""),
@@ -281,17 +163,13 @@ class MainWindow(QMainWindow):
             b.clicked.connect(getattr(self, f"do_{key}"))
             self.btns[key] = b
             acts.addWidget(b)
-        self.info_btn = QPushButton("Chip info")
-        self.info_btn.clicked.connect(self.show_chip_info)
-        acts.addWidget(self.info_btn)
         self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.clicked.connect(self.runner.cancel)
+        self.cancel_btn.clicked.connect(self.cancel_operation)
         self.cancel_btn.hide()
         acts.addWidget(self.cancel_btn)
         acts.addStretch()
-        self.force = QPushButton("Force")
-        self.force.setCheckable(True)
-        self.force.setToolTip("Pass --force: continue even if the chip ID or VPP check fails")
+        self.force = QCheckBox("Force")
+        self.force.setToolTip("Go on even if the chip ID, VPP or VCC check fails")
         acts.addWidget(self.force)
         rl.addLayout(acts)
         self.progress = QProgressBar()
@@ -308,218 +186,516 @@ class MainWindow(QMainWindow):
         self.file_label.setObjectName("muted")
         hbar.addWidget(self.file_label)
         hbar.addStretch()
+        self.diff_btns: list[QPushButton] = []
         for text, slot in [
             ("Open…", self.open_file),
             ("Save…", self.save_file),
             ("Go to…", self.goto_address),
             ("Find…", self.find_bytes),
             ("Compare…", self.compare_file),
-            ("◀ diff", lambda: self.hex.next_diff(False)),
-            ("diff ▶", lambda: self.hex.next_diff(True)),
+            ("◀ diff", lambda: self._jump_diff(False)),
+            ("diff ▶", lambda: self._jump_diff(True)),
         ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             hbar.addWidget(b)
+            if "diff" in text:
+                b.setToolTip("Go to the previous / next byte that differs from the compare file")
+                self.diff_btns.append(b)
         hl.addLayout(hbar)
-        self.hex = HexView()
-        self.hex.setObjectName("hex")
-        self.hex.cursor_changed.connect(self._cursor)
-        hl.addWidget(self.hex)
+        self.compare = CompareView()
+        self.hex = self.compare.left
+        self.compare.cursor_changed.connect(self._cursor)
+        self.compare.reference_changed.connect(self._reference_changed)
+        hl.addWidget(self.compare)
         self.log = LogPanel()
+        self.log.collapsed_changed.connect(self._log_collapsed)
+        self.log.debug_changed.connect(self._set_debug_log)
+        self.log.filter.currentIndexChanged.connect(
+            lambda i: self.settings.setValue("log/filter", i)
+        )
+        self._log_bridge = LogBridge(self)
+        self._log_bridge.line.connect(self.log.add_line)
 
-        vsplit = QSplitter(Qt.Vertical)
+        self.vsplit = vsplit = QSplitter(Qt.Vertical)
+        vsplit.setChildrenCollapsible(False)
+        vsplit.setHandleWidth(9)
         vsplit.addWidget(hexbox)
         vsplit.addWidget(self.log)
         vsplit.setSizes([520, 200])
+        vsplit.splitterMoved.connect(self._save_log_sizes)
         rl.addWidget(vsplit, 1)
 
-        hsplit = QSplitter()
-        hsplit.addWidget(left)
-        hsplit.addWidget(right)
-        hsplit.setSizes([540, 820])
-        hsplit.setStretchFactor(1, 1)
-        self.setCentralWidget(hsplit)
+        self.setCentralWidget(right)
         self.pos_label = QLabel("")
         self.statusBar().addPermanentWidget(self.pos_label)
         self.statusBar().showMessage("Ready")
 
     def _load_chips(self) -> None:
-        chips = load_chips()
-        self.model = ChipModel(chips)
-        self.proxy = ChipFilter()
-        self.proxy.setSourceModel(self.model)
-        self.table.setModel(self.proxy)
-        self.table.sortByColumn(0, Qt.AscendingOrder)
-        for i, w in enumerate((120, 130, 100, 70, 50)):
-            self.table.setColumnWidth(i, w)
-        kinds = sorted({c.kind for c in chips if c.kind})
-        self.kind.addItems([ALL, *kinds])
-        self.kind.setItemText(0, "All types")
-        self.pins.addItems([ALL, *sorted({str(c.pins) for c in chips}, key=int)])
-        self.pins.setItemText(0, "Any pin count")
-        self.search.textChanged.connect(self._filter)
-        self.kind.currentIndexChanged.connect(self._filter)
-        self.pins.currentIndexChanged.connect(self._filter)
-        self.table.selectionModel().selectionChanged.connect(self._selected)
-        self._filter()
+        from firestarter.database import EpromDatabase
+
+        self.db = EpromDatabase()
+        self.chips = chips = load_chips(self.db)
+        self.picker = ChipPicker(chips, self)
+        self.picker.chosen.connect(self.set_chip)
+        self.search_btn.setEnabled(True)
         self.log.add(f"{len(chips)} chips loaded", "ok")
-        last = self.settings.value("chip")
-        if last:
-            self.search.setText(str(last))
-        self.search.setFocus()
+        last = str(self.settings.value("chip") or "").lower()
+        chip = next((c for c in chips if c.cli_name.lower() == last), None)
+        if chip is not None:
+            self.set_chip(chip)
 
     # ---- state --------------------------------------------------------
     def current_chip(self) -> Chip | None:
-        sel = self.table.selectionModel().selectedRows() if self.table.model() else []
-        if not sel:
-            return None
-        return self.model.chip_at(self.proxy.mapToSource(sel[0]).row())
+        return self._chip
 
-    def _filter(self) -> None:
-        self.proxy.set_text(self.search.text())
-        self.proxy.set_kind(ALL if self.kind.currentIndex() <= 0 else self.kind.currentText())
-        self.proxy.set_pins(ALL if self.pins.currentIndex() <= 0 else self.pins.currentText())
-        self.count.setText(f"{self.proxy.rowCount()} of {self.model.rowCount()} chips")
-        if self.proxy.rowCount() and not self.table.selectionModel().hasSelection():
-            self.table.selectRow(0)
-        if self.search.text():
-            self.settings.setValue("chip", self.search.text())
+    def open_chip_search(self) -> None:
+        if self.picker is not None:
+            self.picker.open_for(self._chip)
 
-    def _selected(self) -> None:
-        chip = self.current_chip()
+    def set_chip(self, chip: Chip | None) -> None:
+        self._chip = chip
         self.card.show_chip(chip)
+        self._show_jumpers()
+        if chip is not None:
+            self.settings.setValue("chip", chip.cli_name)
         self._set_enabled()
 
-    def show_chip_info(self) -> None:
-        from firestarter.database import EpromDatabase
-
-        from firestarter_ui.eprom_info_dialog import show_eprom_info
-
+    def show_pin_layout(self) -> None:
         chip = self.current_chip()
         if chip is None:
             return
-        if show_eprom_info(EpromDatabase(), chip.cli_name, self) is None:
-            QMessageBox.warning(self, "Chip info", f"No data for {chip.cli_name}.")
+        if pin_layout.show_pin_layout(chip, self) is None:
+            dialogs.warn(self, "Pin layout", f"No pin layout for {chip.part}.")
 
     def _set_enabled(self) -> None:
-        busy = self.runner.busy()
-        have_chip = self.current_chip() is not None if hasattr(self, "model") else False
+        busy = self.busy()
+        probing = self.probing()  # the probe holds the ports
+        have_chip = self.current_chip() is not None
         for key, b in self.btns.items():
             b.setEnabled(
                 have_chip
                 and not busy
+                and not probing
                 and (key in ("read", "id", "blank", "erase") or bool(self.hex.data()))
             )
+        self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
+        self.force.setEnabled(not busy)
         self.info_act.setEnabled(have_chip)
         self.cancel_btn.setVisible(busy)
+        self.cancel_btn.setEnabled(self.worker is not None and not self.worker.is_cancelling())
         self.save_act.setEnabled(bool(self.hex.data()))
+        for b in self.diff_btns:
+            b.setEnabled(self.compare.has_reference())
+
+    def _reference_changed(self) -> None:
+        self._set_enabled()
+        self.statusBar().clearMessage()
+        if self.hex.data():
+            anchor, cursor = self.hex.cursor()
+            self._cursor(cursor, abs(cursor - anchor) + 1)
+
+    def _jump_diff(self, forward: bool) -> None:
+        if not self.compare.has_reference():
+            self.statusBar().showMessage("No comparison: click Compare… first")
+            return
+        target = self.compare.next_diff(forward)
+        if target is None:
+            self.statusBar().showMessage("No differences")
+            return
+        n = len(self.compare.diff_offsets())
+        self.statusBar().showMessage(
+            f"Difference {self.compare.diff_index(target):,} of {n:,} at 0x{target:X}"
+        )
+
+    # ---- programmers -------------------------------------------------
+    def probing(self) -> bool:
+        return self.probe_thread is not None
 
     def _refresh_ports(self) -> None:
-        from serial.tools import list_ports
+        """Find the boards on USB (no port opened), list them, then probe each one."""
+        if self.probing() or self.busy():
+            return
+        current = self.current_programmer()
+        keep = current.port if current else self.settings.value("port")
+        self.programmers = programmers.discover()
+        self._fill_ports(keep)
+        if not self.programmers:
+            self.log.add("No programmer found", "warn")
+            self._set_enabled()
+            return
+        self._probe(self.programmers)
 
-        keep = self.port.currentData() or self.settings.value("port")
+    def _probe(self, boards: list[programmers.Programmer]) -> None:
+        self.log.add(f"Probing {len(boards)} board(s)…", "info")
+        thread = programmers.ProbeThread(boards, self)
+        thread.probed.connect(self._probed)
+        thread.finished.connect(self._probe_done)
+        self.probe_thread = thread
+        self._set_enabled()
+        thread.start()
+
+    def _fill_ports(self, keep: str | None) -> None:
+        self.port.blockSignals(True)
         self.port.clear()
-        self.port.addItem("Auto-detect", None)
-        for p in list_ports.comports():
-            self.port.addItem(f"{p.device} — {p.description}", p.device)
+        for p in self.programmers:
+            self.port.addItem(self._port_text(p), p.port)
+            self.port.setItemData(self.port.count() - 1, p.port, Qt.ToolTipRole)
+        self.port.addItem("Other port…", OTHER_PORT)
+        self.port.setItemData(
+            self.port.count() - 1, "Type the name of a serial port to use", Qt.ToolTipRole
+        )
         i = self.port.findData(keep)
-        self.port.setCurrentIndex(max(i, 0))
+        self.port.setCurrentIndex(max(i, 0) if self.programmers else -1)
+        self._port_index = self.port.currentIndex()
+        self.port.blockSignals(False)
+        self._show_programmer()
+
+    @staticmethod
+    def _port_text(p: programmers.Programmer) -> str:
+        if p.status == programmers.READY:
+            return p.name
+        return f"{p.name} — {programmers.LIST_MARK[p.status]}"
+
+    def _probed(self, result: programmers.Programmer) -> None:
+        self.programmers = programmers.number_duplicates(
+            [result if p.port == result.port else p for p in self.programmers]
+        )
+        for i, p in enumerate(self.programmers):
+            self.port.setItemText(i, self._port_text(p))
+        self._show_programmer()
+        done = next(p for p in self.programmers if p.port == result.port)
+        if done.status == programmers.READY:
+            self.log.add(
+                f"{done.port}: {done.name}, firmware {done.fw_version} ({done.fw_board}), "
+                f"{done.hw_revision or 'hardware revision unknown'}",
+                "ok",
+            )
+        else:
+            reason = f": {done.detail}" if done.detail else ""
+            self.log.add(
+                f"{done.port}: {done.usb_name}, {programmers.STATUS_TEXT[done.status]}{reason}",
+                "warn",
+            )
+
+    def _probe_done(self) -> None:
+        thread, self.probe_thread = self.probe_thread, None
+        if thread is not None:
+            thread.deleteLater()
+        current = self.current_programmer()
+        if current is None or not current.is_programmer:
+            first = next((i for i, p in enumerate(self.programmers) if p.is_programmer), None)
+            if first is not None:
+                self.port.setCurrentIndex(first)
+        self._set_enabled()
+        if self._closing:
+            self.close()
+
+    def current_programmer(self) -> programmers.Programmer | None:
+        port = self.port.currentData()
+        return next((p for p in self.programmers if p.port == port), None)
+
+    def _programmer_picked(self) -> None:
+        port = self.port.currentData()
+        if port == OTHER_PORT:
+            self._other_port()
+        elif port:
+            self._port_index = self.port.currentIndex()
+            self.settings.setValue("port", port)
+
+    def _other_port(self) -> None:
+        """Ask for a port that the USB scan did not list, add it, and probe it."""
+        text, ok = dialogs.get_text(
+            self, "Other port", "Serial port (for example /dev/ttyUSB1 or COM5):"
+        )
+        port = text.strip()
+        if not ok or not port or self.probing() or self.busy():
+            self.port.setCurrentIndex(self._port_index)
+            return
+        if not any(p.port == port for p in self.programmers):
+            self.programmers = programmers.number_duplicates(
+                [*self.programmers, programmers.Programmer(port, port)]
+            )
+            self._fill_ports(port)
+            self._probe([p for p in self.programmers if p.port == port])
+        else:
+            self.port.setCurrentIndex(self.port.findData(port))
+            self._port_index = self.port.currentIndex()
+        self.settings.setValue("port", port)
+
+    def _show_programmer(self) -> None:
+        p = self.current_programmer()
+        self._show_jumpers()
+        if p is None:
+            self.prog_card.clear()
+            return
+        hw = p.hw_revision or ""
+        if hw and p.hw_override:
+            hw += " (override)"
+        detected = p.hw_detected or p.hw_revision
+        status = programmers.STATUS_TEXT[p.status]
+        self.prog_card.set_info(
+            p.name,
+            p.port,
+            [
+                ("Firmware", p.fw_version or NO_VALUE),
+                ("Board", p.fw_board or NO_VALUE),
+                ("Hardware", hw or NO_VALUE),
+                ("Detected", detected or NO_VALUE),
+                ("Status", status),
+            ],
+        )
+        self.prog_card.setToolTip(p.detail)
+
+    # ---- the log panel -------------------------------------------------
+    def _restore_log(self) -> None:
+        """Bring back the split sizes, the collapsed state and the filter of the last run."""
+        sizes = [int(str(x)) for x in (self.settings.value("log/sizes") or [])]
+        if len(sizes) == 2 and min(sizes) > 0:
+            self.vsplit.setSizes(sizes)
+        index = int(str(self.settings.value("log/filter", self.log.filter.currentIndex())))
+        if 0 <= index < self.log.filter.count():
+            self.log.filter.setCurrentIndex(index)
+        if str(self.settings.value("log/collapsed", "false")).lower() == "true":
+            self.log.set_collapsed(True)
+
+    def _toggle_log(self) -> None:
+        self.log.set_collapsed(not self.log.is_collapsed())
+
+    def _log_collapsed(self, collapsed: bool) -> None:
+        """Give the log only its title bar, or the size it had before."""
+        self.log_act.setChecked(not collapsed)
+        self.settings.setValue("log/collapsed", collapsed)
+        total = sum(self.vsplit.sizes())
+        if collapsed:
+            self._log_sizes = self.vsplit.sizes()
+            bar = self.log.bar_height()
+            self.log.setMaximumHeight(bar)
+            self.vsplit.setSizes([max(total - bar, 1), bar])
+        else:
+            self.log.setMaximumHeight(16777215)  # QWIDGETSIZE_MAX
+            sizes = self._log_sizes or [int(total * 0.72), total - int(total * 0.72)]
+            self.vsplit.setSizes(sizes)
+
+    def _save_log_sizes(self) -> None:
+        if not self.log.is_collapsed():
+            self.settings.setValue("log/sizes", self.vsplit.sizes())
+
+    def _set_debug_log(self, on: bool) -> None:
+        """Debug mode: show the package log, and run the next operations verbose."""
+        if on and self._detach_log is None:
+            from firestarter import api
+
+            self._detach_log = api.capture_log(self._log_bridge.line.emit)
+            self.log.add("Debug log on: the package log is shown; operations run verbose", "info")
+        elif not on and self._detach_log is not None:
+            self._detach_log()
+            self._detach_log = None
+            self.log.add("Debug log off", "info")
+
+    def _show_jumpers(self) -> None:
+        """Draw the jumpers of the programmer's revision, set for the chip (empty pins without one)."""
+        from firestarter import api
+
+        p = self.current_programmer()
+        chip = self.current_chip()
+        try:
+            settings = api.jumper_settings(
+                p.hw_revision if p else None, chip.cli_name if chip else None, db=self.db
+            )
+        except api.ChipNotFoundError:
+            settings = api.jumper_settings(p.hw_revision if p else None, db=self.db)
+        self.jumpers.set_settings(settings)
 
     # ---- running operations ------------------------------------------
-    def run(self, args: list[str], after=None) -> None:
-        port = self.port.currentData()
-        self.settings.setValue("port", port)
+    def busy(self) -> bool:
+        return self.worker is not None
+
+    def run(self, name: str, op: worker.Operation, build: Builder) -> None:
+        """Run ``op(session, on_progress, on_notice, cancel)`` on the chosen programmer.
+
+        ``build(run, value)`` turns the value the operation returns into the ``Result`` that
+        is shown.
+        """
+        if self.busy() or self.probing():
+            return
+        current = self.current_programmer()
+        port = current.port if current else None
+        if port:
+            self.settings.setValue("port", port)
         self.progress.setValue(0)
-        self._after = after
-        if self.runner.run(args, port):
-            self.statusBar().showMessage("Working…")
+        self._build = build
+        self._run = results.Run(
+            name,
+            self.current_chip(),
+            f"{current.name} ({port})" if current and port else "the first programmer found",
+        )
+        self._notices = []
+        w = worker.OperationWorker(name, op, port, self.db, self, verbose=self.log.debug)
+        w.progress.connect(self.progress.setValue)
+        w.notice.connect(self._op_notice)
+        w.succeeded.connect(self._op_succeeded)
+        w.failed.connect(self._op_failed)
+        w.cancelled.connect(self._op_cancelled)
+        w.finished.connect(self._op_finished)
+        self.worker = w
+        self.log.add(f"{name}: {self._run.started}…", "info")
+        self.statusBar().showMessage("Working…")
+        self._set_enabled()
+        self._started = time.monotonic()
+        w.start()
+
+    def cancel_operation(self) -> None:
+        if self.worker is not None and not self.worker.is_cancelling():
+            self.worker.cancel()
+            self.log.add("Cancelling…", "warn")
             self._set_enabled()
 
-    def _on_line(self, text: str) -> None:
-        self.log.add(text)
+    def _op_notice(self, level: str, text: str) -> None:
+        self._notices.append((level, text))
+        self.log.add(text, level)
 
-    def _on_finished(self, code: int, cancelled: bool) -> None:
-        ok = code == 0 and not cancelled
-        self.progress.setValue(100 if ok else 0)
-        self.log.add(
-            "Done" if ok else "Cancelled" if cancelled else f"Failed (exit {code})",
-            "ok" if ok else "error",
+    def _finished_run(self) -> results.Run:
+        assert self._run is not None
+        return replace(
+            self._run,
+            seconds=time.monotonic() - self._started,
+            notices=tuple(self._notices),
         )
-        self.statusBar().showMessage("Done" if ok else "Failed — see log")
-        after, self._after = self._after, None
-        if ok and after:
-            after()
+
+    def _op_succeeded(self, value: Any) -> None:
+        self.progress.setValue(100)
+        build, self._build = self._build, None
+        if build is not None:
+            self.show_result(build(self._finished_run(), value))
+
+    def _op_failed(self, exc: BaseException) -> None:
+        self.progress.setValue(0)
+        self.show_result(results.error_result(self._finished_run(), exc))
+
+    def _op_cancelled(self) -> None:
+        self.progress.setValue(0)
+        self.show_result(results.cancelled_result(self._finished_run()))
+
+    def _op_finished(self) -> None:
+        w, self.worker = self.worker, None
+        self._build = None
+        if w is not None:
+            w.deleteLater()
         self._set_enabled()
+        if self._closing:
+            self.close()
 
-    def _args(self, *base: str, force_ok=True) -> list[str]:
-        args = list(base)
-        if force_ok and self.force.isChecked():
-            args.append("--force")
-        return args
+    # ---- results -------------------------------------------------------
+    def show_result(self, result: results.Result) -> None:
+        """Log the result, show it in the status bar, and open the result dialog."""
+        self.log.add(f"{result.title}: {result.summary()}", result.level)
+        for line in result.details:
+            if line:
+                self.log.add(line, result.level)
+        self.statusBar().showMessage(f"{result.title}: {result.headline}")
+        if self.result_dialog is not None:
+            self.result_dialog.close()
+            self.result_dialog.deleteLater()
+        self.result_dialog = ResultDialog(
+            result, self, on_goto=self.show_range, on_select=self.set_chip
+        )
+        if not self._closing:
+            self.result_dialog.open()
 
-    def _staged_file(self) -> str:
-        path = os.path.join(self._tmpdir.name, "buffer.bin")
-        with open(path, "wb") as fh:
-            fh.write(self.hex.data())
-        return path
+    def show_range(self, start: int, end: int) -> None:
+        """Select the bytes ``start``..``end`` in the hex view, as far as the buffer goes."""
+        size = len(self.hex.data())
+        if start < size:
+            self.hex.select_range(start, min(end, size - 1))
+
+    def _chip_and_force(self) -> tuple[Chip, bool]:
+        chip = self.current_chip()
+        assert chip is not None  # the buttons are disabled without a chip
+        return chip, self.force.isChecked()
 
     def do_read(self) -> None:
-        chip = self.current_chip()
-        out = os.path.join(self._tmpdir.name, "read.bin")
-        if os.path.exists(out):
-            os.remove(out)
-        self.run(
-            self._args("read", chip.cli_name, out),
-            after=lambda: self._loaded(out, f"{chip.part} (read)"),
-        )
+        chip, force = self._chip_and_force()
+
+        def op(s, progress, notice, cancel):
+            return s.read(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+
+        def done(run: results.Run, data: bytes) -> results.Result:
+            self._set_buffer(data, f"{chip.part} (read)")
+            return results.read_result(run, data)
+
+        self.run("Read", op, done)
 
     def do_write(self) -> None:
-        chip = self.current_chip()
-        n = len(self.hex.data())
-        if (
-            QMessageBox.question(
-                self,
-                "Write chip",
-                f"Write {n} bytes to {chip.part}?\nThe chip contents will be overwritten.",
-            )
-            != QMessageBox.Yes
+        chip, force = self._chip_and_force()
+        data = bytes(self.hex.data())
+        if not dialogs.confirm(
+            self,
+            "Write chip",
+            f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten.",
         ):
             return
-        self.run(self._args("write", chip.cli_name, self._staged_file(), "--verify"))
+
+        def op(s, progress, notice, cancel):
+            return s.write(
+                chip.cli_name,
+                data,
+                verify=True,
+                full=True,
+                force=force,
+                on_progress=progress,
+                on_notice=notice,
+                cancel=cancel,
+            )
+
+        self.run("Write", op, lambda run, value: results.write_result(run, len(data), value))
 
     def do_verify(self) -> None:
-        self.run(self._args("verify", self.current_chip().cli_name, self._staged_file()))
+        chip, force = self._chip_and_force()
+        data = bytes(self.hex.data())
+
+        def op(s, progress, notice, cancel):
+            return s.verify(
+                chip.cli_name, data, full=True, force=force, on_progress=progress, cancel=cancel
+            )
+
+        self.run("Verify", op, results.verify_result)
 
     def do_blank(self) -> None:
-        self.run(self._args("blank", self.current_chip().cli_name))
+        chip, force = self._chip_and_force()
+
+        def op(s, progress, notice, cancel):
+            return s.blank_check(
+                chip.cli_name, full=True, force=force, on_progress=progress, cancel=cancel
+            )
+
+        self.run("Blank check", op, results.blank_result)
 
     def do_id(self) -> None:
-        self.run(self._args("id", self.current_chip().cli_name))
+        chip, force = self._chip_and_force()
+
+        def op(s, progress, notice, cancel):
+            return s.chip_id(chip.cli_name, force=force)
+
+        self.run("Chip ID", op, lambda run, value: results.chip_id_result(run, value, self.chips))
 
     def do_erase(self) -> None:
-        chip = self.current_chip()
-        if (
-            QMessageBox.warning(
-                self,
-                "Erase chip",
-                f"Erase {chip.part}? This cannot be undone.",
-                QMessageBox.Yes | QMessageBox.Cancel,
-                QMessageBox.Cancel,
-            )
-            != QMessageBox.Yes
+        chip, force = self._chip_and_force()
+        if not dialogs.confirm(
+            self, "Erase chip", f"Erase {chip.part}? This cannot be undone.", danger=True
         ):
             return
-        self.run(self._args("erase", chip.cli_name))
+
+        def op(s, progress, notice, cancel):
+            return s.erase(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+
+        self.run("Erase", op, results.erase_result)
 
     # ---- binary handling ---------------------------------------------
-    def _loaded(self, path: str, label: str) -> None:
-        if not os.path.exists(path):
-            self.log.add("No data file was produced", "error")
-            return
-        with open(path, "rb") as fh:
-            data = fh.read()
+    def _set_buffer(self, data: bytes, label: str) -> None:
         self.hex.set_data(data)
+        self.compare.buffer_changed(label)
         self.file_label.setText(f"{label} · {len(data):,} bytes")
         self._set_enabled()
 
@@ -532,7 +708,8 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.settings.setValue("dir", os.path.dirname(path))
-            self._loaded(path, os.path.basename(path))
+            with open(path, "rb") as fh:
+                self._set_buffer(fh.read(), os.path.basename(path))
             self.log.add(f"Opened {path}", "info")
 
     def save_file(self) -> None:
@@ -548,17 +725,17 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Compare with…")
         if path:
             with open(path, "rb") as fh:
-                self.hex.set_compare(fh.read())
-            n = len(self.hex.diff_offsets())
-            self.log.add(
-                f"Compared with {os.path.basename(path)}: {n} differing byte(s)",
-                "ok" if n == 0 else "warn",
+                ref = fh.read()
+            name = os.path.basename(path)
+            self.compare.set_reference(ref, name)
+            self.show_result(
+                results.compare_file_result(
+                    name, len(self.hex.data()), len(ref), self.compare.diff_offsets()
+                )
             )
 
     def goto_address(self) -> None:
-        text, ok = QInputDialog.getText(
-            self, "Go to address", "Address (hex like 0x1F00, or decimal):"
-        )
+        text, ok = dialogs.get_text(self, "Go to address", "Address (hex like 0x1F00, or decimal):")
         if ok and text.strip():
             try:
                 self.hex.goto(int(text, 0))
@@ -566,7 +743,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Not a valid address")
 
     def find_bytes(self) -> None:
-        text, ok = QInputDialog.getText(
+        text, ok = dialogs.get_text(
             self, "Find", 'Hex bytes (e.g. DE AD BE EF) or text in quotes ("BASIC"):'
         )
         if not ok or not text.strip():
@@ -589,11 +766,15 @@ class MainWindow(QMainWindow):
             self.pos_label.setText("")
             return
         data = self.hex.data()
-        rel = offset - 0
-        value = data[rel] if rel < len(data) else 0
-        self.pos_label.setText(
-            f"0x{offset:X} ({offset})   value 0x{value:02X} / {value} / {value:08b}   sel {length}"
-        )
+        if offset < len(data):
+            value = data[offset]
+            text = f"0x{offset:X} ({offset})   value 0x{value:02X} / {value} / {value:08b}"
+        else:
+            text = f"0x{offset:X} ({offset})   value –"
+        ref = self.compare.reference()
+        if ref is not None:
+            text += f"   compare 0x{ref[offset]:02X}" if offset < len(ref) else "   compare –"
+        self.pos_label.setText(f"{text}   sel {length}")
 
     def toggle_theme(self) -> None:
         name = "light" if self.settings.value("theme", "dark") == "dark" else "dark"
@@ -601,9 +782,22 @@ class MainWindow(QMainWindow):
         theme.apply(QApplication.instance(), name)  # type: ignore[arg-type]
 
     def closeEvent(self, e) -> None:  # noqa: N802
-        self.runner.cancel()
-        self._tmpdir.cleanup()
-        super().closeEvent(e)
+        """Close only when no thread runs: a running operation is cancelled first.
+
+        The cancel takes effect at the next progress step, and the session then closes the
+        link. The window closes when the thread finishes (``_op_finished`` / ``_probe_done``).
+        """
+        if self.worker is None and self.probe_thread is None:
+            self._set_debug_log(False)
+            super().closeEvent(e)
+            return
+        e.ignore()
+        if not self._closing:
+            self._closing = True
+            self.statusBar().showMessage("Closing: waiting for the programmer…")
+        if self.probe_thread is not None:
+            self.probe_thread.requestInterruption()
+        self.cancel_operation()
 
 
 def main() -> int:

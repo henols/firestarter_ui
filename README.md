@@ -2,13 +2,17 @@
 
 Desktop UI for the [Firestarter](https://github.com/henols/firestarter) EPROM programmer.
 
-- Searchable list of all supported chips, with type and pin-count filters (`Ctrl+K`)
-- Hex viewer with go-to, find, and compare-with-file
-- Chip info dialog (Tools → Chip info…, Ctrl+I) with drawn package pinout and RURP jumper settings
+- Chip search window with type and pin-count filters, the chip's facts and its drawn package
+  (Search chips…, `Ctrl+K`)
+- Hex viewer with go-to and find; compare with a file side by side, with jumps between differences
+- Pin layout window (Tools → Pin layout…, `Ctrl+I`) with the drawn package of the selected chip
 - Log window with level filter
-- Read, write, verify, blank check, chip ID, erase and hardware info
+- Programmer list: finds the programmers on USB, names them, and shows the firmware and hardware
+  of the selected one
+- Read, write, verify, blank check, chip ID and erase
 
-Every hardware action runs the `firestarter` CLI, so the UI keeps the CLI's safety checks.
+Every chip operation runs the `firestarter` CLI, so the UI keeps the CLI's safety checks. The
+programmer probe uses the `firestarter` package directly: it only asks each board who it is.
 
 Install it from source. The `firestarter-ui` package on PyPI is still the old Tk UI, and
 a release of this UI is not published yet.
