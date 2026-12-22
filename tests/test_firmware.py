@@ -224,7 +224,9 @@ def test_the_question_asks_for_an_empty_socket_on_the_uno_class_boards(
 
 def test_the_panel_shows_an_available_update(app, monkeypatch, fake_session, stable_build):
     win = _window(app, monkeypatch, fake_session)
-    assert fake_session.release_reads == [{"channel": "all"}]
+    # Every read lists stable and beta. (A window of an earlier test can read them too.)
+    assert fake_session.release_reads
+    assert all(kw == {"channel": "all"} for kw in fake_session.release_reads)
     assert win.prog_card.facts()["Firmware"] == "3.3.2 · 3.3.3 available"
     assert any("firmware 3.3.3 is available" in t for t in _log(win, "info"))
     assert [c[0] for c in fake_session.calls] == []  # no port opened for it
