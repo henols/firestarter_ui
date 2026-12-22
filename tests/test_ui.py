@@ -132,7 +132,7 @@ def test_chip_search_selects_the_top_match(app):
 
 
 def test_protocol_name_is_readable():
-    pytest.importorskip("firestarter.protocols")  # in the CLI from 3.3.1
+    pytest.importorskip("firestarter.protocols")  # a CLI without the protocol table skips
     from firestarter_ui.chips import protocol_name
 
     assert protocol_name(0x07) == "EPROM 28-pin"
@@ -210,7 +210,7 @@ def test_compare_view_next_diff_reaches_the_longer_reference_and_wraps(app):
     view.set_reference(bytes(ref), "ref.bin")
     assert view.diff_offsets() == [2, 16, 17, 18, 19]
     seen = [view.next_diff(True) for _ in range(6)]
-    assert seen == [2, 16, 17, 18, 19, 2]  # the old view stopped at 15 and never wrapped
+    assert seen == [2, 16, 17, 18, 19, 2]  # past the end of the buffer, then wraps
     assert view.right.cursor()[1] == 2
     assert [view.next_diff(False) for _ in range(2)] == [19, 18]
 
