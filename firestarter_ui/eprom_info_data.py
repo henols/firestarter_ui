@@ -1,4 +1,4 @@
-"""Tk-free data shaping for the EPROM info dialog.
+"""Data shaping for the EPROM info dialog, with no Qt.
 
 Uses the same presenter and database as the ``firestarter info`` CLI command so
 the UI always shows what the CLI shows.

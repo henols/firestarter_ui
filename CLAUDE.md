@@ -76,3 +76,11 @@ version: `setuptools-scm` reads it, and no file holds it. `pyproject.toml` pins
 `firestarter.api`). When the
 app and firmware start a new line, change the pin and tag the UI `X.Y.0b1` in the same step. Never tag a UI version below the line of the CLI that it needs.
 `release.yml` stops a tag whose `X.Y` is not the line of the `firestarter>=X.Y.Z` pin.
+
+## Comments and messages
+
+Comments, docstrings and messages say what the code does now, and the hardware, datasheet or
+protocol facts that it depends on. Do not put decision logs in them: no planning, decision or
+phase tags, no references to planning documents, no change history ("no longer", "previously",
+"moved from"), no rejected alternatives, and no issue numbers. That history belongs in the commit
+message and the pull request. A reserved ID gets a rule, not its history: "Do not reuse this ID."
