@@ -24,6 +24,12 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
   - The shield jumpers in the programmer panel (`jumper_view.py`) come from
     `api.jumper_settings(revision, chip)`: the revision in use picks the headers, the chip sets
     the jumpers. The UI only draws them.
+  - Board settings (`board_settings.py`) shows `Session.hardware_config()` and writes with
+    `set_hardware_config`, `calibrate` and `reset_calibration`. The window runs each access in
+    its worker (`MainWindow.run(..., with_chip=False, on_done=...)`). A new revision override
+    probes the programmer again, so the panel and the jumpers follow it. Its results open a
+    result dialog only when they are not OK; an OK result goes to the log and the status bar.
+    OK writes the changes and closes the dialog when the board has stored them.
   - The Log panel (`log_panel.py`) collapses to its bar (Ctrl+L) and keeps its state in
     QSettings. Collapsed, the bar shows the last warning or error. The levels are Debug, Info
     (the default), Warning and Error. Debug attaches `api.capture_log` (each `LogLine` reaches

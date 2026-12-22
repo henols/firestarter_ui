@@ -255,6 +255,66 @@ def erase_result(run: Run, result: Any) -> Result:
     )
 
 
+# ---- board settings --------------------------------------------------------------
+
+NO_OVERRIDE = "None (the detected revision)"
+
+
+def override_text(config: Any) -> str:
+    """The revision override of a ``HardwareConfig``, for the operator."""
+    return config.revision_override_name or NO_OVERRIDE
+
+
+def ohm(value: int) -> str:
+    return f"{value:,} Ω"
+
+
+def reference_text(cal: Any) -> str:
+    """The voltage reference of a ``Calibration``."""
+    if not cal.calibratable:
+        return f"{cal.reference_mv} mV, fixed (no calibration)"
+    return f"{cal.bandgap_mv} mV" + (" (nominal)" if cal.nominal else "")
+
+
+def board_settings_result(run: Run, before: Any, after: Any, sent: dict[str, int]) -> Result:
+    """``set_hardware_config(**sent)`` ran, and the board then reported ``after``."""
+    rows = [
+        ("revision", "Revision override", override_text, lambda c: c.revision_override),
+        ("r1", "R1", lambda c: ohm(c.calibration.r1), lambda c: c.calibration.r1),
+        ("r2", "R2", lambda c: ohm(c.calibration.r2), lambda c: c.calibration.r2),
+    ]
+    facts = []
+    not_stored = []
+    for key, label, show, value in rows:
+        if key not in sent:
+            continue
+        facts.append((label, f"{show(before)} → {show(after)}"))
+        wanted = None if key == "revision" and sent[key] == -1 else sent[key]
+        if value(after) != wanted:
+            not_stored.append(label)
+    if not_stored:
+        return _finish(
+            run,
+            ERROR,
+            "The board did not store the settings",
+            facts,
+            [f"Not stored: {', '.join(not_stored)}. The values are what the board reports now."],
+        )
+    return _finish(run, OK, "Board settings stored", facts)
+
+
+def calibration_result(run: Run, change: Any) -> Result:
+    """A ``CalibrationChange`` from ``calibrate`` or ``reset_calibration``."""
+    before = f"{change.before.bandgap_mv} mV" if change.before is not None else "–"
+    reset = change.after is None  # reset_calibration does not read the value back
+    headline = "Voltage reference reset to nominal" if reset else "Voltage reference calibrated"
+    facts = [("Reference", f"{before} → {change.bandgap_mv} mV")]
+    if not reset and change.before is not None and change.bandgap_mv:
+        off = change.before.bandgap_mv / change.bandgap_mv - 1  # readings scale with the reference
+        facts.append(("Readings were off by", f"{off:+.1%}"))
+    return _finish(run, OK, headline, facts)
+
+
 # ---- failures ----------------------------------------------------------------
 
 

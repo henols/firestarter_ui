@@ -68,6 +68,18 @@ class FakeSession:
     def erase(self, chip, **kw):
         return self._call("erase", chip, **kw)
 
+    def hardware_config(self):
+        return self._call("hardware_config")
+
+    def set_hardware_config(self, **kw):
+        return self._call("set_hardware_config", **kw)
+
+    def calibrate(self, vcc_v):
+        return self._call("calibrate", vcc_v)
+
+    def reset_calibration(self, **kw):
+        return self._call("reset_calibration", **kw)
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _own_settings(tmp_path_factory):
