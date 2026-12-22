@@ -27,11 +27,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from firestarter_ui import dialogs, pin_layout, programmers, results, theme, worker
+from firestarter_ui import (
+    dialogs,
+    firmware_check,
+    pin_layout,
+    programmers,
+    results,
+    theme,
+    worker,
+)
 from firestarter_ui.board_settings import BoardSettingsDialog
 from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
+from firestarter_ui.firmware_dialog import FirmwareDialog, install_board
 from firestarter_ui.hexview import CompareView
 from firestarter_ui.jumper_view import JumperView
 from firestarter_ui.log_panel import LogBridge, LogPanel
@@ -40,6 +49,7 @@ from firestarter_ui.result_dialog import ResultDialog
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
 Builder = Callable[[results.Run, Any], results.Result | None]  # None: no result dialog
+RESTART_MS = 1500  # the wait for a board to start its new firmware before the ports are listed
 OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
 
 
@@ -56,6 +66,10 @@ class MainWindow(QMainWindow):
         self._on_done: Callable[[bool], None] | None = None  # called when the operation ends
         self._op_ok = False
         self.board_dialog: BoardSettingsDialog | None = None
+        self.firmware_dialog: FirmwareDialog | None = None
+        self.releases: list[Any] | None = None  # the firmware releases, newest first
+        self.release_check: firmware_check.ReleaseCheck | None = None
+        self._cancellable = True  # the running operation stops on Cancel
         self._started = 0.0
         self.result_dialog: ResultDialog | None = None
         self._closing = False
@@ -107,6 +121,8 @@ class MainWindow(QMainWindow):
         t.addAction(self.info_act)
         self.board_act = act("Board settings…", self.open_board_settings)
         t.addAction(self.board_act)
+        self.fw_act = act("Firmware…", self.open_firmware)
+        t.addAction(self.fw_act)
         t.addAction(act("Compare with file…", self.compare_file))
         t.addAction(act("Clear comparison", lambda: self.compare.set_reference(None)))
 
@@ -145,6 +161,10 @@ class MainWindow(QMainWindow):
         )
         self.board_btn.clicked.connect(self.open_board_settings)
         self.prog_card.head.addWidget(self.board_btn, 0, Qt.AlignVCenter)
+        self.fw_btn = QPushButton("Firmware…")
+        self.fw_btn.setToolTip("Install or update the firmware of the board")
+        self.fw_btn.clicked.connect(self.open_firmware)
+        self.prog_card.head.addWidget(self.fw_btn, 0, Qt.AlignVCenter)
         rl.addWidget(self.prog_card)
 
         self.card = ChipCard(NO_CHIP_HINT, columns=5)
@@ -284,9 +304,12 @@ class MainWindow(QMainWindow):
         busy = self.busy()
         probing = self.probing()  # the probe holds the ports
         have_chip = self.current_chip() is not None
+        p = self.current_programmer()
+        loader = p is not None and p.is_loader  # no firmware runs: firmware install only
         for key, b in self.btns.items():
             b.setEnabled(
                 have_chip
+                and not loader
                 and not busy
                 and not probing
                 and (key in ("read", "id", "blank", "erase") or bool(self.hex.data()))
@@ -298,8 +321,13 @@ class MainWindow(QMainWindow):
         board = self._board_ready()
         self.board_btn.setEnabled(board)
         self.board_act.setEnabled(board)
+        firmware = p is not None and not busy and not probing
+        self.fw_btn.setEnabled(firmware)
+        self.fw_act.setEnabled(firmware)
         self.cancel_btn.setVisible(busy)
-        self.cancel_btn.setEnabled(self.worker is not None and not self.worker.is_cancelling())
+        self.cancel_btn.setEnabled(
+            self._cancellable and self.worker is not None and not self.worker.is_cancelling()
+        )
         self.save_act.setEnabled(bool(self.hex.data()))
         for b in self.diff_btns:
             b.setEnabled(self.compare.has_reference())
@@ -334,6 +362,7 @@ class MainWindow(QMainWindow):
             return
         current = self.current_programmer()
         keep = current.port if current else self.settings.value("port")
+        self.releases = None  # read them again after the probe
         self.programmers = programmers.discover()
         self._fill_ports(keep)
         if not self.programmers:
@@ -381,17 +410,18 @@ class MainWindow(QMainWindow):
             self.port.setItemText(i, self._port_text(p))
         self._show_programmer()
         done = next(p for p in self.programmers if p.port == result.port)
+        where = programmers.where(done)
         if done.status == programmers.READY:
             self.log.add(
-                f"{done.port}: {done.name}, firmware {done.fw_version} ({done.fw_board}), "
+                f"{where}: {done.name}, firmware {done.fw_version} ({done.fw_board}), "
                 f"{done.hw_revision or 'hardware revision unknown'}",
                 "ok",
             )
         else:
             reason = f": {done.detail}" if done.detail else ""
             self.log.add(
-                f"{done.port}: {done.usb_name}, {programmers.STATUS_TEXT[done.status]}{reason}",
-                "warn",
+                f"{where}: {done.usb_name}, {programmers.STATUS_TEXT[done.status]}{reason}",
+                "info" if done.is_loader else "warn",
             )
 
     def _probe_done(self) -> None:
@@ -406,6 +436,8 @@ class MainWindow(QMainWindow):
         self._set_enabled()
         if self._closing:
             self.close()
+        elif self.releases is None:
+            self._check_releases()
 
     def current_programmer(self) -> programmers.Programmer | None:
         port = self.port.currentData()
@@ -417,7 +449,8 @@ class MainWindow(QMainWindow):
             self._other_port()
         elif port:
             self._port_index = self.port.currentIndex()
-            self.settings.setValue("port", port)
+            if port != programmers.LOADER_PORT:  # the loader is gone after the install
+                self.settings.setValue("port", port)
 
     def _other_port(self) -> None:
         """Ask for a port that the USB scan did not list, add it, and probe it."""
@@ -450,11 +483,15 @@ class MainWindow(QMainWindow):
             hw += " (override)"
         detected = p.hw_detected or p.hw_revision
         status = programmers.STATUS_TEXT[p.status]
+        firmware = p.fw_version or NO_VALUE
+        update = self._update_for(p)
+        if update is not None:
+            firmware += f" · {update['version']} available"
         self.prog_card.set_info(
             p.name,
-            p.port,
+            programmers.where(p),
             [
-                ("Firmware", p.fw_version or NO_VALUE),
+                ("Firmware", firmware),
                 ("Board", p.fw_board or NO_VALUE),
                 ("Hardware", hw or NO_VALUE),
                 ("Detected", detected or NO_VALUE),
@@ -535,27 +572,32 @@ class MainWindow(QMainWindow):
         *,
         with_chip: bool = True,
         on_done: Callable[[bool], None] | None = None,
+        cancellable: bool = True,
     ) -> bool:
         """Run ``op(session, on_progress, on_notice, cancel)`` on the chosen programmer.
 
         ``build(run, value)`` turns the value the operation returns into the ``Result`` that
         is shown (None shows none). ``on_done(ok)`` is called when the operation has ended.
-        Returns False when another operation or the probe holds the port.
+        Returns False when another operation or the probe holds the port. Without
+        ``cancellable`` the Cancel button is off: the operation must not be stopped.
         """
         if self.busy() or self.probing():
             return False
         current = self.current_programmer()
-        port = current.port if current else None
+        port = programmers.session_port(current)
         if port:
             self.settings.setValue("port", port)
         self.progress.setValue(0)
         self._build = build
         self._on_done = on_done
         self._op_ok = False
+        self._cancellable = cancellable
         self._run = results.Run(
             name,
             self.current_chip() if with_chip else None,
-            f"{current.name} ({port})" if current and port else "the first programmer found",
+            f"{current.name} ({programmers.where(current)})"
+            if current
+            else "the first programmer found",
         )
         self._notices = []
         w = worker.OperationWorker(name, op, port, self.db, self, verbose=self.log.debug)
@@ -637,7 +679,7 @@ class MainWindow(QMainWindow):
             self.result_dialog.deleteLater()
         self.result_dialog = ResultDialog(
             result,
-            self.board_dialog or self,  # over the board settings while they are open
+            self.board_dialog or self.firmware_dialog or self,  # over an open tool dialog
             on_goto=self.show_range,
             on_select=self.set_chip,
         )
@@ -649,6 +691,138 @@ class MainWindow(QMainWindow):
         size = len(self.hex.data())
         if start < size:
             self.hex.select_range(start, min(end, size - 1))
+
+    # ---- firmware --------------------------------------------------------
+    def _update_for(self, p: programmers.Programmer) -> Any:
+        """The release that updates the firmware of ``p``, from the last release check."""
+        from firestarter import api
+
+        betas = api.default_release_channel() == "all"
+        return firmware_check.update_for(p, self.releases, betas)
+
+    def _check_releases(self) -> None:
+        """Read the firmware releases once (no port is opened); the panel marks updates."""
+        if self.release_check is not None:
+            return
+        check = firmware_check.ReleaseCheck(self)
+        check.checked.connect(self._releases_read)
+        check.failed.connect(self._releases_failed)
+        check.finished.connect(self._release_check_done)
+        self.release_check = check
+        check.start()
+
+    def _releases_read(self, releases: list[Any]) -> None:
+        self.releases = releases
+        self.log.add(f"Firmware releases: {len(releases)} found", "debug")
+        for p in self.programmers:
+            update = self._update_for(p) if p.is_programmer else None
+            if update is not None:
+                self.log.add(
+                    f"{p.name}: firmware {update['version']} is available "
+                    f"(installed {p.fw_version})",
+                    "info",
+                )
+        self._show_programmer()
+        if self.firmware_dialog is not None:
+            self.firmware_dialog.set_releases(releases)
+
+    def _releases_failed(self, text: str) -> None:
+        self.log.add(f"Firmware releases not read: {text}", "debug")
+        if self.firmware_dialog is not None:
+            self.firmware_dialog.set_releases_failed(text)
+
+    def _release_check_done(self) -> None:
+        check, self.release_check = self.release_check, None
+        if check is not None:
+            check.deleteLater()
+        if self._closing:
+            self.close()
+
+    def open_firmware(self) -> None:
+        p = self.current_programmer()
+        if p is None or self.busy() or self.probing():
+            return
+        d = FirmwareDialog(p, self)
+        d.install_requested.connect(self._fw_install)
+        d.finished.connect(self._firmware_closed)
+        self.firmware_dialog = d
+        if self.releases is not None:
+            d.set_releases(self.releases)
+        else:
+            self._check_releases()
+        d.open()
+
+    def _firmware_closed(self) -> None:
+        d, self.firmware_dialog = self.firmware_dialog, None
+        if d is not None:
+            d.deleteLater()
+
+    def install_question(self, p: programmers.Programmer, version: str) -> str:
+        """The confirmation text before firmware ``version`` is installed on ``p``."""
+        from firestarter import api
+
+        text = (
+            f"Install firmware {version} on {p.name}?\n\nDo not unplug the board while it installs."
+        )
+        if api.install_needs_empty_socket(install_board(p), p.usb_kind):
+            text += (
+                "\n\nRemove the chip from the ZIF socket first: the serial lines of this "
+                "board are also data bus lines."
+            )
+        return text
+
+    def _fw_install(self, version: str, force: bool) -> None:
+        d = self.firmware_dialog
+        if d is None or self.busy() or self.probing():
+            return
+        p = d.programmer
+        if not dialogs.confirm(
+            d, "Install firmware", self.install_question(p, version), danger=True
+        ):
+            return
+        loader = p.is_loader
+        port = programmers.session_port(p)
+        # The API asks its questions ("Download avrdude?") from the worker thread.
+        asker = worker.Asker(
+            lambda q: dialogs.confirm(self.firmware_dialog or self, "Firmware", q), self
+        )
+
+        def pick(_question: str, targets: list[Any], default: int | None) -> Any:
+            for t in targets:
+                if t.is_loader if loader else t.port == port:
+                    return t
+            return None
+
+        def op(session: Any, *_: Any) -> Any:
+            return session.update_firmware(
+                install=True,
+                version=version,
+                force=force,
+                board=install_board(p) if loader else None,
+                confirm=asker,
+                choose=pick,
+            )
+
+        installed = False
+
+        def build(run: results.Run, update: Any) -> results.Result:
+            nonlocal installed
+            result = results.firmware_result(run, update)
+            installed = update.outcome == "installed"
+            if result.level == results.OK and self.firmware_dialog is not None:
+                self.firmware_dialog.set_busy(False)
+                self.firmware_dialog.accept()  # the result dialog takes its place
+            return result
+
+        def done(_ok: bool) -> None:
+            asker.deleteLater()
+            if self.firmware_dialog is not None:
+                self.firmware_dialog.set_busy(False)
+            if installed:  # the board restarts with it (a loader board as a serial port)
+                QTimer.singleShot(RESTART_MS, self._refresh_ports)
+
+        if self.run("Firmware", op, build, with_chip=False, on_done=done, cancellable=False):
+            d.set_busy(True)
 
     # ---- board settings ------------------------------------------------
     def _board_ready(self) -> bool:
@@ -946,9 +1120,10 @@ class MainWindow(QMainWindow):
         """Close only when no thread runs: a running operation is cancelled first.
 
         The cancel takes effect at the next progress step, and the session then closes the
-        link. The window closes when the thread finishes (``_op_finished`` / ``_probe_done``).
+        link. The window closes when the thread finishes (``_op_finished``, ``_probe_done``,
+        ``_release_check_done``).
         """
-        if self.worker is None and self.probe_thread is None:
+        if self.worker is None and self.probe_thread is None and self.release_check is None:
             self._set_debug_log(False)
             super().closeEvent(e)
             return

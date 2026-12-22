@@ -242,3 +242,36 @@ def test_reference_text():
     assert results.reference_text(_config().calibration) == "1100 mV (nominal)"
     assert results.reference_text(_config(bandgap_mv=1083).calibration) == "1083 mV"
     assert "fixed" in results.reference_text(_config(bandgap_adc=0).calibration)
+
+
+FW_RUN = Run("Firmware", None, "Arduino Uno 1 (/dev/ttyACM0)", seconds=12.0)
+
+
+def _update(outcome, current="3.3.1", latest="3.3.2", message=None):
+    from firestarter.api import FirmwareUpdate
+
+    return FirmwareUpdate(outcome, current, latest, "uno", "/dev/ttyACM0", message)
+
+
+def test_firmware_result_installed_names_both_versions():
+    r = results.firmware_result(FW_RUN, _update("installed"))
+    assert r.level == OK and r.headline == "Firmware 3.3.2 installed"
+    assert dict(r.facts) == {
+        "Board": "uno",
+        "Before": "3.3.1",
+        "Installed": "3.3.2",
+        "Time": "12.0 s",
+    }
+    blank = results.firmware_result(FW_RUN, _update("installed", current=None))
+    assert dict(blank.facts)["Before"] == "none"
+
+
+def test_firmware_results_that_install_nothing():
+    assert results.firmware_result(FW_RUN, _update("up-to-date")).level == OK
+    assert results.firmware_result(FW_RUN, _update("checked")).level == OK
+    available = results.firmware_result(FW_RUN, _update("available", message="Set BOOT"))
+    assert available.level == WARN and "Set BOOT" in available.details
+    declined = results.firmware_result(FW_RUN, _update("declined"))
+    assert declined.level == WARN and declined.headline == "Nothing installed"
+    failed = results.firmware_result(FW_RUN, _update("failed", message="avrdude failed"))
+    assert failed.level == ERROR and failed.details == ["avrdude failed"]

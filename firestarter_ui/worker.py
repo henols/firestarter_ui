@@ -11,7 +11,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, Qt, QThread, Signal
 
 # (session, on_progress, on_notice, cancel) -> result
 Operation = Callable[[Any, Callable[[Any], None], Callable[[Any], None], threading.Event], Any]
@@ -77,3 +77,29 @@ class OperationWorker(QThread):
             self.failed.emit(e)
         else:
             self.succeeded.emit(result)
+
+
+class Asker(QObject):
+    """A ``confirm(question) -> bool`` for the API that a worker thread can call.
+
+    The question is answered by ``answer(question)`` in the thread of this object (the GUI
+    thread); the worker waits for the answer. Make it in the GUI thread.
+    """
+
+    _asked = Signal(str)
+
+    def __init__(self, answer: Callable[[str], bool], parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._answer_fn = answer
+        self._reply = False
+        self._asked.connect(self._answer, Qt.BlockingQueuedConnection)
+
+    def _answer(self, question: str) -> None:
+        self._reply = bool(self._answer_fn(question))
+
+    def __call__(self, question: str) -> bool:
+        if QThread.currentThread() is self.thread():
+            return bool(self._answer_fn(question))  # a blocking signal to itself would hang
+        self._reply = False
+        self._asked.emit(question)
+        return self._reply

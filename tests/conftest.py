@@ -22,6 +22,9 @@ class FakeSession:
     results: dict = {}
     raises: dict = {}
     gate: threading.Event | None = None
+    release_reads: list = []  # the keywords of each releases() call
+    questions: list = []  # what update_firmware asks through confirm
+    answers: list = []  # what confirm answered
 
     def __init__(self, port=None, db=None, verbose=False):
         self.port = port
@@ -80,6 +83,18 @@ class FakeSession:
     def reset_calibration(self, **kw):
         return self._call("reset_calibration", **kw)
 
+    def releases(self, **kw):
+        """Not recorded in ``calls``: the window reads them in its own thread after a probe."""
+        FakeSession.release_reads.append(kw)
+        if "releases" in FakeSession.raises:
+            raise FakeSession.raises["releases"]
+        return FakeSession.results.get("releases", [])
+
+    def update_firmware(self, **kw):
+        """Asks ``questions`` through ``confirm`` first, as the API asks "Download avrdude?"."""
+        FakeSession.answers += [kw["confirm"](q) for q in FakeSession.questions]
+        return self._call("update_firmware", **kw)
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _own_settings(tmp_path_factory):
@@ -104,6 +119,9 @@ def _no_hardware(monkeypatch):
     FakeSession.results = {}
     FakeSession.raises = {}
     FakeSession.gate = None
+    FakeSession.release_reads = []
+    FakeSession.questions = []
+    FakeSession.answers = []
 
 
 @pytest.fixture
