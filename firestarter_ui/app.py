@@ -36,6 +36,7 @@ from firestarter_ui import (
     theme,
     worker,
 )
+from firestarter_ui.about import AboutDialog
 from firestarter_ui.board_settings import BoardSettingsDialog
 from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
@@ -125,6 +126,8 @@ class MainWindow(QMainWindow):
         t.addAction(self.fw_act)
         t.addAction(act("Compare with file…", self.compare_file))
         t.addAction(act("Clear comparison", lambda: self.compare.set_reference(None)))
+        h = self.menuBar().addMenu("&Help")
+        h.addAction(act("About Firestarter…", self.show_about))
 
     def _build_ui(self) -> None:
         # right: device bar, chip card, hex, log
@@ -686,6 +689,11 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self.result_dialog.open()
 
+    def show_about(self) -> None:
+        d = AboutDialog(self)
+        d.finished.connect(d.deleteLater)
+        d.open()
+
     def show_range(self, start: int, end: int) -> None:
         """Select the bytes ``start``..``end`` in the hex view, as far as the buffer goes."""
         size = len(self.hex.data())
@@ -694,11 +702,8 @@ class MainWindow(QMainWindow):
 
     # ---- firmware --------------------------------------------------------
     def _update_for(self, p: programmers.Programmer) -> Any:
-        """The release that updates the firmware of ``p``, from the last release check."""
-        from firestarter import api
-
-        betas = api.default_release_channel() == "all"
-        return firmware_check.update_for(p, self.releases, betas)
+        """The release that updates the firmware of ``p``: a beta only on a beta UI."""
+        return firmware_check.update_for(p, self.releases, firmware_check.betas_allowed())
 
     def _check_releases(self) -> None:
         """Read the firmware releases once (no port is opened); the panel marks updates."""
@@ -776,6 +781,11 @@ class MainWindow(QMainWindow):
         if d is None or self.busy() or self.probing():
             return
         p = d.programmer
+        if firmware_check.is_beta(version) and not firmware_check.betas_allowed():
+            text = f"Firmware {version} is a beta. This UI installs stable firmware only."
+            self.log.add(text, "warn")
+            dialogs.warn(d, "Firmware", text)
+            return
         if not dialogs.confirm(
             d, "Install firmware", self.install_question(p, version), danger=True
         ):

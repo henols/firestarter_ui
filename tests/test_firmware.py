@@ -38,12 +38,25 @@ RELEASES = [  # newest first, as Session.releases gives them
 ]
 
 
-@pytest.fixture
-def stable_build(monkeypatch):
-    """A stable build: betas are not offered by default."""
+def _build(monkeypatch, ui_version, package_channel):
     from firestarter import api
 
-    monkeypatch.setattr(api, "default_release_channel", lambda: "stable")
+    from firestarter_ui import firmware_check
+
+    monkeypatch.setattr(firmware_check, "ui_version", lambda: ui_version)
+    monkeypatch.setattr(api, "default_release_channel", lambda: package_channel)
+
+
+@pytest.fixture
+def stable_build(monkeypatch):
+    """A stable UI on a stable package: it offers only stable firmware."""
+    _build(monkeypatch, "3.3.0", "stable")
+
+
+@pytest.fixture
+def beta_build(monkeypatch):
+    """A beta UI on a beta package: it offers the beta firmware too."""
+    _build(monkeypatch, "3.3.0b2", "all")
 
 
 def _uno(version="3.3.2", **kw):
@@ -126,27 +139,94 @@ def test_install_action_is_named_after_its_effect():
     assert install_action("3.3.1", "3.3.2") == ("Downgrade to 3.3.1", True)
 
 
-def test_the_dialog_lists_the_boards_releases_and_selects_the_newest(app, stable_build):
+@pytest.mark.parametrize(
+    ("version", "package_channel", "allowed"),
+    [
+        ("3.3.0b2", "all", True),
+        ("3.3.0rc1", "all", True),
+        ("3.3.1.dev4+g1a2b3c4", "all", True),  # a checkout between tags
+        (None, "all", True),  # a source checkout that was never installed
+        ("3.3.0", "all", False),
+        ("3.3.1.post1", "all", False),
+        ("not a version", "all", False),  # unreadable: stable, so no beta by mistake
+        ("3.3.0b2", "stable", False),  # a stable package refuses beta firmware
+        (None, "stable", False),
+    ],
+)
+def test_beta_firmware_needs_a_beta_ui_and_a_beta_package(
+    monkeypatch, version, package_channel, allowed
+):
+    from firestarter_ui import firmware_check
+
+    _build(monkeypatch, version, package_channel)
+    assert firmware_check.betas_allowed() is allowed
+
+
+def test_a_beta_is_told_by_its_version_not_its_release_flag(app, stable_build):
+    from firestarter_ui import firmware_check
+    from firestarter_ui.firmware_dialog import FirmwareDialog
+
+    flags_wrong = [
+        _release("3.3.4b1", "stable", ["uno"]),  # the pre-release flag was cleared
+        _release("3.3.3", "prerelease", ["uno"]),  # a stable tag flagged pre-release
+    ]
+    assert firmware_check.is_beta("3.3.4b1") and not firmware_check.is_beta("3.3.3")
+    assert firmware_check.is_beta("garbage")  # unreadable: a stable UI does not offer it
+    d = FirmwareDialog(_uno())
+    d.set_releases(flags_wrong)
+    rows = [
+        [d.tree.topLevelItem(i).text(c) for c in (0, 1)] for i in range(d.tree.topLevelItemCount())
+    ]
+    assert rows == [["3.3.3", "Stable"]]
+    assert firmware_check.update_for(_uno(), flags_wrong, betas=True)["version"] == "3.3.3"
+    d.deleteLater()
+
+
+def test_a_beta_ui_lists_the_betas_and_selects_the_newest(app, beta_build):
     from firestarter_ui.firmware_dialog import FirmwareDialog
 
     d = FirmwareDialog(_uno())
     assert d.status.text() == "Reading the releases…" and not d.install.isEnabled()
     d.set_releases(RELEASES)
-    assert not d.betas.isChecked()
+    assert not d.betas.isHidden() and d.betas.isChecked()
+    assert _items(d) == ["3.3.4b1", "3.3.3", "3.3.2 (installed)", "3.3.1"]
+    assert d.selected() == "3.3.4b1" and d.install.text() == "Update to 3.3.4b1"
+    d.tree.setCurrentItem(d.tree.topLevelItem(1))
+    d.betas.setChecked(False)
     assert _items(d) == ["3.3.3", "3.3.2 (installed)", "3.3.1"]
-    assert d.selected() == "3.3.3" and d.install.text() == "Update to 3.3.3"
-    d.betas.setChecked(True)
-    assert _items(d)[0] == "3.3.4b1"
     assert d.selected() == "3.3.3"  # the choice stays when the list changes
     emitted = []
     d.install_requested.connect(lambda v, f: emitted.append((v, f)))
-    d.tree.setCurrentItem(d.tree.topLevelItem(2))
+    d.tree.setCurrentItem(d.tree.topLevelItem(1))
     assert d.install.text() == "Reinstall 3.3.2"
     d.install.click()
-    d.tree.setCurrentItem(d.tree.topLevelItem(3))
+    d.tree.setCurrentItem(d.tree.topLevelItem(2))
     assert d.install.text() == "Downgrade to 3.3.1"
     d.install.click()
     assert emitted == [("3.3.2", True), ("3.3.1", True)]
+    d.deleteLater()
+
+
+def test_a_stable_ui_offers_only_stable_firmware(app, stable_build):
+    from firestarter_ui.firmware_dialog import FirmwareDialog
+
+    d = FirmwareDialog(_uno())
+    d.set_releases(RELEASES)
+    assert d.betas.isHidden()
+    assert _items(d) == ["3.3.3", "3.3.2 (installed)", "3.3.1"]
+    assert d.selected() == "3.3.3" and d.install.text() == "Update to 3.3.3"
+    d.betas.setChecked(True)  # no way to list the betas, even so
+    assert _items(d) == ["3.3.3", "3.3.2 (installed)", "3.3.1"]
+    d.deleteLater()
+
+
+def test_a_stable_ui_with_beta_firmware_offers_the_stable_release(app, stable_build):
+    from firestarter_ui.firmware_dialog import FirmwareDialog
+
+    d = FirmwareDialog(_uno("3.3.4b1"))
+    d.set_releases(RELEASES)
+    assert _items(d)[0] == "3.3.3"
+    assert d.install.text() == "Downgrade to 3.3.3"
     d.deleteLater()
 
 
@@ -224,12 +304,38 @@ def test_the_question_asks_for_an_empty_socket_on_the_uno_class_boards(
 
 def test_the_panel_shows_an_available_update(app, monkeypatch, fake_session, stable_build):
     win = _window(app, monkeypatch, fake_session)
-    # Every read lists stable and beta. (A window of an earlier test can read them too.)
+    # All releases are read, and filtered by version. (An earlier test's window can read too.)
     assert fake_session.release_reads
     assert all(kw == {"channel": "all"} for kw in fake_session.release_reads)
     assert win.prog_card.facts()["Firmware"] == "3.3.2 · 3.3.3 available"
     assert any("firmware 3.3.3 is available" in t for t in _log(win, "info"))
     assert [c[0] for c in fake_session.calls] == []  # no port opened for it
+    _close(app, win)
+
+
+def test_a_beta_ui_marks_a_beta_update(app, monkeypatch, fake_session, beta_build):
+    win = _window(app, monkeypatch, fake_session)
+    assert all(kw == {"channel": "all"} for kw in fake_session.release_reads)
+    assert win.prog_card.facts()["Firmware"] == "3.3.2 · 3.3.4b1 available"
+    _close(app, win)
+
+
+@pytest.mark.parametrize(("ui", "package"), [("3.3.0", "stable"), ("3.3.0b2", "stable")])
+def test_beta_firmware_is_refused_with_a_message(app, monkeypatch, fake_session, ui, package):
+    from firestarter_ui import dialogs
+
+    _build(monkeypatch, ui, package)
+    win = _window(app, monkeypatch, fake_session)
+    assert win.prog_card.facts()["Firmware"] == "3.3.2 · 3.3.3 available"  # no beta mark
+    asked, warned = [], []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **kw: asked.append(a) or True)
+    monkeypatch.setattr(dialogs, "warn", lambda _p, title, text: warned.append(text))
+    win.open_firmware()
+    assert "3.3.4b1" not in _items(win.firmware_dialog)
+    win._fw_install("3.3.4b1", False)  # the dialog never offers it; the window refuses it too
+    assert asked == [] and win.worker is None
+    assert warned == ["Firmware 3.3.4b1 is a beta. This UI installs stable firmware only."]
+    assert warned[0] in _log(win, "warn")
     _close(app, win)
 
 

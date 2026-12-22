@@ -181,3 +181,6 @@ cython_debug/
 .vscode/launch.json
 
 firestarter_ui.dist-info/
+
+# Written by setuptools-scm at install and build time
+firestarter_ui/_version.py
