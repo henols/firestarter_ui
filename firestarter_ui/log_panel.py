@@ -38,6 +38,11 @@ PROBLEMS = ("warn", "error")  # the levels the collapsed bar shows
 MAX_LINES = 20000  # the panel keeps this many lines; Debug mode can make many
 
 
+def _stamp(t: float) -> str:
+    """The time of a log line: ``HH:MM:SS.mmm``."""
+    return time.strftime("%H:%M:%S", time.localtime(t)) + f".{int(t * 1000) % 1000:03d}"
+
+
 class LogBridge(QObject):
     """Takes a ``LogLine`` in any thread; ``line`` delivers it in the thread of the receiver."""
 
@@ -148,10 +153,10 @@ class LogPanel(QWidget):
     def _show_last(self) -> None:
         self.last.setHidden(not (self.is_collapsed() and self.last.full_text()))
 
-    def _set_last(self, stamp: str, level: str, text: str) -> None:
-        self.last.set_full_text(f"{stamp}  {text}" if text else "")
+    def _set_last(self, level: str, text: str) -> None:
+        self.last.set_full_text(text)
         self.last.setStyleSheet(f"color: {LOG_COLORS[level]};" if text else "")
-        self.last.setToolTip(f"{stamp}  {text}\nShow the log" if text else "")
+        self.last.setToolTip(f"{text}\nShow the log" if text else "")
         self._show_last()
 
     # ---- lines --------------------------------------------------------
@@ -161,20 +166,19 @@ class LogPanel(QWidget):
         return self._debug
 
     def add(self, text: str, level: str = "info", stamp: str | None = None) -> None:
-        stamp = stamp or time.strftime("%H:%M:%S")
+        stamp = stamp or _stamp(time.time())
         self._lines.append((stamp, level, text))
         if len(self._lines) > MAX_LINES:
             del self._lines[: len(self._lines) - MAX_LINES]
         if self._visible(level):
             self._append(stamp, level, text)
         if level in PROBLEMS:
-            self._set_last(stamp, level, text)
+            self._set_last(level, text)
 
     def add_line(self, line: Any) -> None:
         """Add a ``firestarter.api.LogLine`` from the package log, as a debug line."""
         tag = f" {line.level.upper()}" if line.level in ("warning", "error") else ""
-        stamp = time.strftime("%H:%M:%S", time.localtime(line.time))
-        self.add(f"{line.source}{tag}: {line.text}", "debug", stamp)
+        self.add(f"{line.source}{tag}: {line.text}", "debug", _stamp(line.time))
 
     def _visible(self, level: str) -> bool:
         mode = self.filter.currentIndex()
@@ -205,4 +209,4 @@ class LogPanel(QWidget):
     def clear(self) -> None:
         self._lines.clear()
         self.view.clear()
-        self._set_last("", "info", "")
+        self._set_last("info", "")

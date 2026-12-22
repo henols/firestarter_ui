@@ -934,11 +934,11 @@ def test_the_collapsed_bar_shows_the_last_problem(app):
     assert log.last.full_text() == "" and log.last.isHidden()
     log.add("VPP is 0.4 V above the target", "warn", "10:00:01")
     log.add("Read done")  # an info line does not replace the warning
-    assert log.last.full_text() == "10:00:01  VPP is 0.4 V above the target"
+    assert log.last.full_text() == "VPP is 0.4 V above the target"  # no time on the bar
     assert LOG_COLORS["warn"] in log.last.styleSheet()
     assert not log.last.isHidden()
     log.add("Verify: 3 bytes differ", "error", "10:00:02")
-    assert log.last.full_text() == "10:00:02  Verify: 3 bytes differ"
+    assert log.last.full_text() == "Verify: 3 bytes differ"
     assert LOG_COLORS["error"] in log.last.styleSheet()
     log.add("SerialComm WARNING: retry", "debug")  # the package log does not count
     assert "Verify" in log.last.full_text()
@@ -950,6 +950,24 @@ def test_the_collapsed_bar_shows_the_last_problem(app):
     log.clear()
     assert log.last.full_text() == "" and log.last.isHidden()
     log.set_collapsed(False)
+    win.close()
+
+
+def test_the_log_shows_milliseconds(app):
+    import re
+    import time
+    from types import SimpleNamespace
+
+    win = _fresh_window(app)
+    log = win.log
+    log.clear()
+    log.add("Read done")
+    assert re.match(r"^\d\d:\d\d:\d\d\.\d{3}  Read done$", log.view.toPlainText())
+    t = time.mktime((2026, 12, 22, 14, 3, 27, 0, 0, -1)) + 0.042
+    log.add_line(SimpleNamespace(level="debug", source="SerialComm", text="sent", time=t))
+    assert _log(win, "debug") == ["SerialComm: sent"]
+    assert log._lines[-1][0] == "14:03:27.042"
+    log.clear()
     win.close()
 
 
