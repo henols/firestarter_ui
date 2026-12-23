@@ -278,3 +278,29 @@ def test_firmware_results_that_install_nothing():
     assert declined.level == WARN and declined.headline == "Nothing installed"
     failed = results.firmware_result(FW_RUN, _update("failed", message="avrdude failed"))
     assert failed.level == ERROR and failed.details == ["avrdude failed"]
+
+
+def test_ram_test():
+    from firestarter.api import RamTestResult
+    from firestarter.ram_test import RamTestFailure
+
+    passed = results.ram_test_result(RUN, RamTestResult(passed=True, size=8192, seconds=1.0))
+    assert (passed.level, passed.headline) == (OK, "RAM test passed")
+    assert dict(passed.facts)["Tested"] == "8,192 bytes (8 KiB)"
+    failure = RamTestFailure(element=7, address=0x12, expected=0x55, actual=0x54)
+    failed = results.ram_test_result(
+        RUN, RamTestResult(passed=False, size=8192, seconds=1.0, failure=failure)
+    )
+    facts = dict(failed.facts)
+    assert (failed.level, failed.headline) == (ERROR, "RAM test failed: bad cell at 0x000012")
+    assert (facts["Address"], facts["Expected"], facts["Read"], facts["Bad bits"]) == (
+        "0x000012",
+        "0x55",
+        "0x54",
+        "0x01",
+    )
+    assert facts["Background"].startswith("0x55 (2 of 4)")
+    assert facts["Element"].startswith("2 of 6")
+    assert failed.first_range is None
+    bare = results.ram_test_result(RUN, RamTestResult(passed=False, size=8192, seconds=1.0))
+    assert (bare.level, bare.headline) == (ERROR, "RAM test failed")

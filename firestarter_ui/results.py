@@ -257,6 +257,35 @@ def erase_result(run: Run, result: Any, sector: int | None = None) -> Result:
     )
 
 
+def ram_test_result(run: Run, result: Any) -> Result:
+    if result.passed:
+        return _finish(
+            run,
+            OK,
+            "RAM test passed",
+            [("Tested", _bytes(result.size)), ("Test", "March C-, 4 data backgrounds")],
+        )
+    f = result.failure
+    if f is None:
+        return _finish(run, ERROR, "RAM test failed", [("Tested", _bytes(result.size))])
+    from firestarter.ram_test import describe_element
+
+    background, element = describe_element(f.element)
+    return _finish(
+        run,
+        ERROR,
+        f"RAM test failed: bad cell at {_addr(f.address)}",
+        [
+            ("Address", _addr(f.address)),
+            ("Expected", f"0x{f.expected:02X}"),
+            ("Read", f"0x{f.actual:02X}"),
+            ("Bad bits", f"0x{f.bad_bits:02X}"),
+            ("Background", background),
+            ("Element", element),
+        ],
+    )
+
+
 # ---- board settings --------------------------------------------------------------
 
 NO_OVERRIDE = "None (the detected revision)"

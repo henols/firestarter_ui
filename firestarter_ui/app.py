@@ -194,6 +194,7 @@ class MainWindow(QMainWindow):
             ("verify", "Verify", ""),
             ("blank", "Blank check", ""),
             ("id", "Chip ID", ""),
+            ("ram_test", "RAM test", ""),
             ("erase", "Erase", "danger"),
         ]:
             b = QPushButton(label)
@@ -202,6 +203,9 @@ class MainWindow(QMainWindow):
             b.clicked.connect(getattr(self, f"do_{key}"))
             self.btns[key] = b
             acts.addWidget(b)
+        self.btns["ram_test"].setToolTip(
+            "Test an SRAM with March C-. The test overwrites every cell."
+        )
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self.cancel_operation)
         self.cancel_btn.hide()
@@ -310,17 +314,16 @@ class MainWindow(QMainWindow):
     def _set_enabled(self) -> None:
         busy = self.busy()
         probing = self.probing()  # the probe holds the ports
-        have_chip = self.current_chip() is not None
+        chip = self.current_chip()
+        have_chip = chip is not None
         p = self.current_programmer()
         loader = p is not None and p.is_loader  # no firmware runs: firmware install only
         for key, b in self.btns.items():
-            b.setEnabled(
-                have_chip
-                and not loader
-                and not busy
-                and not probing
-                and (key in ("read", "id", "blank", "erase") or bool(self.hex.data()))
-            )
+            if key == "ram_test":
+                need = chip is not None and chip.is_ram
+            else:
+                need = key in ("read", "id", "blank", "erase") or bool(self.hex.data())
+            b.setEnabled(have_chip and not loader and not busy and not probing and need)
         self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
@@ -1047,6 +1050,24 @@ class MainWindow(QMainWindow):
             )
 
         self.run("Erase", op, lambda run, value: results.erase_result(run, value, opts.sector))
+
+    def do_ram_test(self) -> None:
+        chip, force = self._chip_and_force()
+        if chip.non_volatile and not dialogs.confirm(
+            self,
+            "RAM test",
+            f"Run the RAM test on {chip.part}?\nThe test overwrites every cell: "
+            "the data stored on this non-volatile part is lost.",
+            danger=True,
+        ):
+            return
+
+        def op(s, progress, notice, cancel):
+            return s.ram_test(
+                chip.cli_name, force=force, on_progress=progress, on_notice=notice, cancel=cancel
+            )
+
+        self.run("RAM test", op, results.ram_test_result)
 
     # ---- binary handling ---------------------------------------------
     def _set_buffer(self, data: bytes, label: str, stem: str | None = None) -> None:

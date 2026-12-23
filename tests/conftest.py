@@ -71,6 +71,9 @@ class FakeSession:
     def erase(self, chip, **kw):
         return self._call("erase", chip, **kw)
 
+    def ram_test(self, chip, **kw):
+        return self._call("ram_test", chip, **kw)
+
     def hardware_config(self):
         return self._call("hardware_config")
 
