@@ -35,6 +35,155 @@ def test_hexview_compare_and_find(app):
     assert view.diff_offsets() == [255]
 
 
+def _key(view, key, text="", mods=None):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    mods = Qt.NoModifier if mods is None else mods
+    view.keyPressEvent(QKeyEvent(QEvent.KeyPress, key, mods, text))
+
+
+def test_hexview_typing_hex_digits_edits_one_byte_per_undo_step(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    edits = []
+    view.data_edited.connect(lambda: edits.append(1))
+    _key(view, Qt.Key_A, "a")
+    assert view.data() == b"\xa0\x00\x00\x00"
+    assert view.cursor() == (0, 0)  # the second digit goes to the same byte
+    _key(view, Qt.Key_5, "5")
+    assert view.data() == b"\xa5\x00\x00\x00"
+    assert view.cursor() == (1, 1)
+    _key(view, Qt.Key_F, "F")
+    _key(view, Qt.Key_F, "f")
+    assert view.data() == b"\xa5\xff\x00\x00"
+    assert view.undo_stack.count() == 2
+    assert edits
+    view.undo_stack.undo()
+    assert view.data() == b"\xa5\x00\x00\x00"
+    view.undo_stack.undo()
+    assert view.data() == bytes(4)
+    assert view.undo_stack.isClean()
+    view.undo_stack.redo()
+    assert view.data() == b"\xa5\x00\x00\x00"
+
+
+def test_hexview_read_only_blocks_undo_and_keeps_a_half_typed_byte(app):
+    view = HexView()
+    view.set_data(bytes(2))
+    _key(view, Qt.Key_A, "a")
+    view.set_read_only(False)  # no change of state: the first digit stays
+    _key(view, Qt.Key_5, "5")
+    assert view.data() == b"\xa5\x00"
+    view.set_read_only(True)
+    view.undo()
+    assert view.data() == b"\xa5\x00"
+    view.set_read_only(False)
+    view.undo()
+    assert view.data() == bytes(2)
+    view.set_read_only(True)
+    view.redo()
+    assert view.data() == bytes(2)
+    view.set_read_only(False)
+    view.redo()
+    assert view.data() == b"\xa5\x00"
+
+
+def test_hexview_ignores_keys_that_are_not_data(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    _key(view, Qt.Key_G, "g")  # not a hex digit
+    _key(view, Qt.Key_A, "a", Qt.ControlModifier)
+    assert view.data() == bytes(4)
+    view.select_range(0, 1)
+    _key(view, Qt.Key_C, "", Qt.ControlModifier)  # Copy
+    assert QApplication.clipboard().text() == "00 00"
+    assert view.undo_stack.count() == 0
+
+
+def test_hexview_ascii_column_and_tab(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    _key(view, Qt.Key_Tab)
+    assert view.column() == "ascii"
+    _key(view, Qt.Key_H, "H")
+    _key(view, Qt.Key_I, "i")
+    assert view.data() == b"Hi\x00\x00"
+    assert view.undo_stack.count() == 2
+    _key(view, Qt.Key_Tab)
+    assert view.column() == "hex"
+
+
+def test_hexview_arrow_key_ends_a_half_typed_byte(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    _key(view, Qt.Key_7, "7")
+    _key(view, Qt.Key_Right)
+    _key(view, Qt.Key_1, "1")
+    _key(view, Qt.Key_2, "2")
+    assert view.data() == b"\x70\x12\x00\x00"
+    assert view.undo_stack.count() == 2
+
+
+def test_hexview_fill_and_paste(app):
+    view = HexView()
+    view.set_data(bytes(8))
+    view.select_range(1, 5)
+    assert view.fill(b"\xde\xad")
+    assert view.data() == b"\x00\xde\xad\xde\xad\xde\x00\x00"
+    assert view.selection() == (1, 5)
+    view.select_range(6, 6)
+    assert view.paste("0x11 22 33")  # one byte selected: up to the end of the buffer
+    assert view.data()[6:] == b"\x11\x22"
+    view.select_range(0, 1)
+    assert view.paste("aabbcc")  # the selection limits the length
+    assert view.data()[:3] == b"\xaa\xbb\xad"
+    with pytest.raises(ValueError):
+        view.paste("xyz")
+    view.set_column("ascii")
+    view.select_range(2, 2)
+    assert view.paste("OK")
+    assert view.data()[2:4] == b"OK"
+    with pytest.raises(ValueError):
+        view.paste("é")
+    assert len(view.data()) == 8
+    assert view.undo_stack.count() == 4
+    for _ in range(4):
+        view.undo_stack.undo()
+    assert view.data() == bytes(8)
+
+
+def test_hexview_read_only_takes_no_edits(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    view.set_read_only(True)
+    _key(view, Qt.Key_A, "a")
+    assert not view.fill(b"\xff")
+    assert not view.paste("ff")
+    assert view.data() == bytes(4)
+    assert not HexView().editable()  # no data
+
+
+def test_compare_view_counts_the_differences_after_an_edit(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.left.set_data(bytes(4))
+    view.buffer_changed("buf.bin")
+    view.set_reference(b"\x00\x01\x00\x00", "ref.bin")
+    assert view.right.is_read_only()
+    assert view.diff_offsets() == [1]
+    view.left.select_range(1, 1)
+    view.left.fill(b"\x01")
+    assert view.diff_offsets() == []
+    assert "no differences" in view.right_header.text()
+    view.left.select_range(3, 3)
+    view.left.fill(b"\x09")
+    assert view.diff_offsets() == [3]
+    assert view.left.diff_offsets() == [3]
+    assert "1 difference" in view.right_header.text()
+
+
 def test_main_window_builds(app):
     from firestarter_ui.app import MainWindow
 
@@ -588,6 +737,44 @@ def test_blank_check_ok(app, fake_session):
     win.close()
 
 
+def test_erase_passes_the_options_to_the_call(app, fake_session, monkeypatch):
+    from firestarter.api import EraseResult
+
+    from firestarter_ui import erase_options
+    from firestarter_ui.erase_options import EraseOptions
+
+    answers = iter(
+        [EraseOptions(None, False), EraseOptions(0x10000, False), EraseOptions(None, True)]
+    )
+    monkeypatch.setattr(erase_options, "ask_erase_options", lambda *a: next(answers))
+    win = _window_with_chip(app)
+    for result, headline in [
+        (EraseResult(), "Erase complete"),
+        (EraseResult(), "Sector erase complete"),
+        (EraseResult(blank=_outcome([])), "Erase complete: the chip is blank"),
+    ]:
+        fake_session.results["erase"] = result
+        win.do_erase()
+        _wait_idle(app, win)
+        _dialog(win, "ok", headline)
+    assert [(c[3]["sector"], c[3]["blank_check"]) for c in fake_session.calls] == [
+        (None, False),
+        (0x10000, False),
+        (None, True),
+    ]
+    win.close()
+
+
+def test_erase_cancelled_sends_nothing(app, fake_session, monkeypatch):
+    from firestarter_ui import erase_options
+
+    monkeypatch.setattr(erase_options, "ask_erase_options", lambda *a: None)
+    win = _window_with_chip(app)
+    win.do_erase()
+    assert win.worker is None and fake_session.calls == []
+    win.close()
+
+
 def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
     from firestarter.api import WriteResult
 
@@ -605,6 +792,65 @@ def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
     assert d.facts()["Verify"] == "OK"
     assert "write notice" in d.details_text() and d.details is None  # short: shown as text
     win.close()
+
+
+def test_write_options_go_to_the_call_and_reset_on_a_chip_change(app, fake_session, monkeypatch):
+    from firestarter.api import WriteResult
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.write_options import DEFAULT, WriteOptions
+
+    asked = []
+    monkeypatch.setattr(
+        dialogs, "confirm", lambda parent, title, text, **k: asked.append(text) or True
+    )
+    win = _window_with_chip(app)
+    win.show()
+    win._set_buffer(b"\x01\x02", "buffer")
+    assert win.write_opts_btn.isEnabled()
+    assert win.write_opts_label.isHidden()
+    win._set_write_options(
+        WriteOptions(verify=False, skip_erase=True, skip_sdp_unlock=True, pulse_us=200)
+    )
+    assert not win.write_opts_label.isHidden()
+    assert "no verify" in win.write_opts_label.text()
+    fake_session.results["write"] = WriteResult(verify=None, timing="0.1s")
+    win.do_write()
+    _wait_idle(app, win)
+    kw = fake_session.calls[0][3]
+    assert (kw["verify"], kw["full"], kw["skip_erase"], kw["pulse_us"]) == (False, False, True, 200)
+    assert kw["skip_sdp_unlock"] is False  # W27C512 has no SDP
+    assert "skip erase" in asked[0] and "skip SDP unlock" not in asked[0]
+
+    win.set_chip(win.current_chip())  # the same chip keeps its options
+    assert win._write_options != DEFAULT
+    win.set_chip(next(c for c in win.chips if c.part == "27128"))
+    assert win._write_options == DEFAULT
+    assert win.write_opts_label.isHidden()
+    assert any("Write options reset" in t for t in _log(win))
+    win.close()
+
+
+def test_write_options_dialog_shows_only_the_options_of_the_chip(app):
+    from firestarter_ui.chips import load_chips
+    from firestarter_ui.write_options import DEFAULT, WriteOptions
+    from firestarter_ui.write_options_dialog import WriteOptionsDialog
+
+    chips = {c.cli_name: c for c in load_chips()}
+    eeprom = WriteOptionsDialog(chips["AT28C256"], DEFAULT)
+    assert not eeprom.skip_sdp_unlock.isHidden()
+    assert eeprom.skip_erase.isHidden() and eeprom.pulse_row.isHidden()
+    assert eeprom.vpe_as_vpp.isHidden() and not eeprom.verify.isHidden()
+
+    eprom = WriteOptionsDialog(chips["W27C512"], WriteOptions(skip_sdp_unlock=True))
+    assert eprom.skip_sdp_unlock.isHidden() and not eprom.vpe_as_vpp.isHidden()
+    assert eprom.verify.isChecked() and not eprom.pulse_us.isEnabled()
+    eprom.pulse.setChecked(True)
+    eprom.pulse_us.setValue(300)
+    eprom.verify.setChecked(False)
+    assert eprom.options() == WriteOptions(verify=False, pulse_us=300)
+    eprom.reset()
+    assert eprom.options() == DEFAULT
 
 
 def test_errors_are_shown_by_type(app, fake_session):
@@ -808,7 +1054,15 @@ def test_the_question_boxes_have_no_minimize_or_maximize_button(app, monkeypatch
     monkeypatch.setattr(QMessageBox, "exec", fake_exec(QMessageBox.Cancel))
     assert dialogs.confirm(None, "Erase chip", "Erase?", danger=True) is False
     assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Cancel)
-    assert len(seen) == 4
+    for answer, word in [
+        (QMessageBox.Save, "save"),
+        (QMessageBox.Discard, "discard"),
+        (QMessageBox.Cancel, "cancel"),
+    ]:
+        monkeypatch.setattr(QMessageBox, "exec", fake_exec(answer))
+        assert dialogs.ask_save(None, "Unsaved changes", "Save?") == word
+    assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Save)
+    assert len(seen) == 7
 
 
 def _bench_rev(monkeypatch, revision):
@@ -1066,3 +1320,424 @@ def test_closing_the_window_detaches_the_debug_log(app):
     assert win._detach_log is None
     assert len(logging.getLogger().handlers) == handlers
     win.settings.remove("log/filter")  # the next window starts without Debug
+
+
+def test_empty_range_fields_pass_no_address_or_size(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["blank_check"] = _outcome([])
+    win.do_blank()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert kwargs["address"] is None and kwargs["size"] is None and kwargs["full"] is True
+    assert "Range" not in _dialog(win, "ok", "The chip is blank").facts()
+    win.close()
+
+
+def test_read_passes_the_start_and_size_and_shows_the_range(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0x1000")
+    win.range_size.setText("32")
+    fake_session.results["read"] = bytes(32)
+    win.do_read()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert (kwargs["address"], kwargs["size"]) == (0x1000, 32)
+    d = _dialog(win, "ok", "Read complete")
+    assert d.facts()["Range"] == "0x001000–0x00101F"
+    win.close()
+
+
+def test_write_passes_the_start_and_ignores_the_size(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01\x02\x03", "buffer")
+    win.range_start.setText("0x10")
+    win.range_size.setText("0x99")
+    fake_session.results["write"] = _write_ok()
+    win.do_write()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert kwargs["address"] == 0x10 and "size" not in kwargs
+    assert asked[0]["danger"] is True
+    assert (
+        _dialog(win, "warn", "Write complete and verified").facts()["Range"] == "0x000010–0x000012"
+    )
+    win.close()
+
+
+def test_write_from_zero_asks_without_the_erase_warning(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01", "buffer")
+    fake_session.results["write"] = _write_ok()
+    win.do_write()
+    _wait_idle(app, win)
+    assert asked[0]["danger"] is False
+    assert fake_session.calls[0][3]["address"] is None
+    win.close()
+
+
+def test_verify_goes_to_the_first_difference_in_the_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    win.range_start.setText("0x10")
+    fake_session.results["verify"] = _outcome([(0x14, 0x15)])
+    win.do_verify()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["address"] == 0x10
+    d = _dialog(win, "error", "Verify failed")
+    assert d.facts()["First difference"] == "0x000014"
+    d.buttons["goto"].click()
+    assert win.hex.cursor() == (4, 5)
+    win.close()
+
+
+def test_a_range_that_is_not_a_number_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_size.setText("ten")
+    win.do_read()
+    assert fake_session.calls == []
+    assert win.statusBar().currentMessage() == "Not a valid address"
+    win.close()
+
+
+def test_a_start_past_the_chip_end_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)  # W27C512: 0x10000 bytes
+    win.range_start.setText("0x10000")
+    win.do_read()
+    assert fake_session.calls == []
+    assert win.worker is None
+    assert win.statusBar().currentMessage() == "Start 0x10000 is past the end of W27C512 (0xFFFF)"
+    win.close()
+
+
+def test_a_start_and_size_past_the_chip_end_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0xF000")
+    win.range_size.setText("0x1001")
+    win.do_read()
+    win.do_blank()
+    assert fake_session.calls == []
+    assert win.statusBar().currentMessage() == (
+        "Start + Size runs past the end of W27C512: 0xF000 + 0x1001 > 0x10000"
+    )
+    win.close()
+
+
+def test_a_range_to_the_last_byte_runs(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0xF000")
+    win.range_size.setText("0x1000")
+    fake_session.results["read"] = bytes(0x1000)
+    win.do_read()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["size"] == 0x1000
+    win.close()
+
+
+def test_a_write_or_verify_past_the_chip_end_runs_nothing(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(0x20), "buffer")
+    win.range_start.setText("0xFFF0")
+    win.do_write()
+    win.do_verify()
+    assert fake_session.calls == []
+    assert asked == []  # refused before the write confirm
+    assert win.statusBar().currentMessage() == (
+        "The buffer runs past the end of W27C512: 0xFFF0 + 0x20 > 0x10000"
+    )
+    win.close()
+
+
+def test_a_ranged_read_names_the_range_in_the_buffer_label(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0x1000")
+    win.range_size.setText("0x1000")
+    fake_session.results["read"] = bytes(0x1000)
+    win.do_read()
+    _wait_idle(app, win)
+    assert win.file_label.text().startswith("W27C512 (read @ 0x1000–0x1FFF) · 4,096 bytes · ")
+    win.close()
+
+
+def test_verify_with_a_size_says_the_size_is_ignored(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    win.range_size.setText("0x99")
+    fake_session.results["verify"] = _outcome([])
+    fake_session.gate = threading.Event()
+    win.do_verify()
+    message = win.statusBar().currentMessage()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    assert message == "Working… Verify ignores Size: the buffer sets the size"
+    assert "size" not in fake_session.calls[0][3]
+    win.close()
+
+
+def test_the_pin_layout_action_needs_a_chip(app):
+    win = _window_with_chip(app)
+    assert win.info_act.isEnabled()
+    win.set_chip(None)
+    assert not win.info_act.isEnabled()
+    win.close()
+
+
+def _write_ok():
+    from firestarter.api import WriteResult
+
+    return WriteResult(verify=_outcome([], total=3), timing="0.1s")
+
+
+# ---- editing the buffer in the main window ----
+
+
+def test_an_edit_marks_the_window_and_save_clears_it(app, tmp_path, monkeypatch):
+    import zlib
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from firestarter_ui.app import MainWindow
+
+    src = tmp_path / "rom.bin"
+    src.write_bytes(bytes(16))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(src), ""))
+    win = MainWindow()
+    win.open_file()
+    assert not win.isWindowModified()
+    assert f"CRC32 0x{zlib.crc32(bytes(16)):08X}" in win.file_label.text()
+    win.hex.select_range(0, 1)
+    win.hex.fill(b"\x55")
+    assert win.isWindowModified()
+    assert f"CRC32 0x{zlib.crc32(b'UU' + bytes(14)):08X}" in win.file_label.text()
+    assert "Checksum 0x00AA" in win.file_label.text()
+
+    def no_dialog(*a, **k):
+        raise AssertionError("Save asked for a file")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", no_dialog)
+    assert win.save_act.isEnabled() and win.save_file()  # the opened file: no question
+    assert src.read_bytes() == b"UU" + bytes(14)
+    assert not win.isWindowModified()
+    win.hex.undo_stack.undo()
+    assert win.isWindowModified()  # the file now differs from the buffer
+    assert "Checksum 0x0000" in win.file_label.text()
+
+    other = tmp_path / "copy.bin"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(other), ""))
+    assert win.save_file_as()
+    assert other.read_bytes() == bytes(16)
+    assert not win.isWindowModified()
+    assert "copy.bin" in win.file_label.text()
+    win.setWindowModified(False)
+    win.close()
+
+
+def test_save_without_a_file_asks_and_a_cancel_writes_nothing(app, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._set_buffer(bytes(4), "W27C512 (read)")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: ("", ""))
+    assert win.save_file() is False
+    win.close()
+
+
+def test_a_read_gives_a_clean_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win.force.setChecked(True)
+    win._set_buffer(bytes(4), "old")
+    win.hex.fill(b"\x01")
+    assert win.isWindowModified()
+    fake_session.results["read"] = bytes(range(32))
+    win.do_read()
+    assert win.hex.is_read_only()  # no edits while the operation runs
+    assert not win.paste_act.isEnabled() and not win.fill_act.isEnabled()
+    assert not win.undo_act.isEnabled() and not win.redo_act.isEnabled()
+    before = win.hex.data()
+    win.undo_act.trigger()
+    win.hex.undo()  # the view guards undo too, not only the action
+    assert win.hex.data() == before  # undo does not change the buffer during the read
+    _wait_idle(app, win)
+    assert not win.hex.is_read_only()
+    assert win.hex.data() == bytes(range(32))
+    assert not win.isWindowModified()
+    win.close()
+
+
+def test_paste_and_fill_from_the_edit_menu(app, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._set_buffer(bytes(8), "buf")
+    win.hex.select_range(0, 3)
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("ff", True))
+    win.fill_act.trigger()
+    assert win.hex.data() == b"\xff" * 4 + bytes(4)
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("zz", True))
+    win.fill_selection()
+    assert win.statusBar().currentMessage() == "Not valid hex"
+    QGuiApplication.clipboard().setText("12 34")
+    win.hex.select_range(4, 4)
+    win.paste_act.trigger()
+    assert win.hex.data()[4:6] == b"\x12\x34"
+    QGuiApplication.clipboard().setText("no hex")
+    before = win.hex.data()
+    win.paste_bytes()
+    assert win.statusBar().currentMessage() == "Not valid hex"
+    assert win.hex.data() == before
+    win.undo_act.trigger()
+    assert win.hex.data()[4:6] == bytes(2)
+    win.redo_act.trigger()
+    assert win.hex.data()[4:6] == b"\x12\x34"
+    win.setWindowModified(False)
+    win.close()
+
+
+@pytest.mark.parametrize("answer", ["cancel", "discard", "save"])
+def test_quit_asks_about_unsaved_changes(app, tmp_path, monkeypatch, answer):
+    from PySide6.QtWidgets import QFileDialog
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import MainWindow
+
+    out = tmp_path / "out.bin"
+    asked = []
+    monkeypatch.setattr(dialogs, "ask_save", lambda *a: asked.append(a) or answer)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    win = MainWindow()
+    win.show()
+    win._set_buffer(bytes(4), "buf")
+    assert win.close() is True and not asked  # no edit: no question
+    win.show()
+    win.hex.fill(b"\x07")
+    closed = win.close()
+    assert len(asked) == 1
+    assert closed is (answer != "cancel")
+    assert win.isVisible() is (answer == "cancel")
+    assert out.exists() is (answer == "save")
+    if answer == "save":
+        assert out.read_bytes() == b"\x07" + bytes(3)
+    if answer == "cancel":
+        win.setWindowModified(False)
+        win.close()
+
+
+def _ram_chip(win, non_volatile=False):
+    return next(c for c in win.chips if c.is_ram and c.non_volatile == non_volatile)
+
+
+def test_the_chip_list_marks_ram_parts(app):
+    from firestarter_ui.chips import load_chips
+
+    chips = load_chips()
+    w27c512 = next(c for c in chips if c.part == "W27C512")
+    assert not w27c512.is_ram and not w27c512.non_volatile
+    assert any(c.is_ram and c.kind == "SRAM" and not c.non_volatile for c in chips)
+    assert any(c.is_ram and c.non_volatile for c in chips)
+    assert all(c.is_ram for c in chips if c.non_volatile)
+
+
+def test_ram_test_is_enabled_only_for_a_ram_chip(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_enabled()
+    assert not win.btns["ram_test"].isEnabled()
+    win.set_chip(_ram_chip(win))
+    win._set_enabled()
+    assert win.hex.data() == b"" and win.btns["ram_test"].isEnabled()
+    win.close()
+
+
+def test_ram_test_passes(app, fake_session):
+    from firestarter.api import RamTestResult
+
+    win = _window_with_chip(app)
+    chip = _ram_chip(win)
+    win.set_chip(chip)
+    win.force.setChecked(True)
+    fake_session.results["ram_test"] = RamTestResult(passed=True, size=2048, seconds=0.1)
+    win.do_ram_test()
+    assert not win.btns["ram_test"].isEnabled()
+    _wait_idle(app, win)
+    method, port, args, kwargs = fake_session.calls[0]
+    assert (method, args, kwargs["force"]) == ("ram_test", (chip.cli_name,), True)
+    assert win.progress.value() == 100
+    assert "ram_test notice" in _log(win, "warn")
+    d = _dialog(win, "warn", "RAM test passed")  # the notice is a warning
+    assert d.facts()["Tested"] == "2,048 bytes (2 KiB)"
+    assert win.btns["ram_test"].isEnabled()
+    win.close()
+
+
+def test_ram_test_failure_and_refusal(app, fake_session):
+    from firestarter.api import RamTestResult, RefusedError
+    from firestarter.ram_test import RamTestFailure
+
+    win = _window_with_chip(app)
+    win.set_chip(_ram_chip(win))
+    failure = RamTestFailure(element=0, address=0x40, expected=0x00, actual=0x08)
+    fake_session.results["ram_test"] = RamTestResult(False, 2048, 0.1, failure)
+    win.do_ram_test()
+    _wait_idle(app, win)
+    d = _dialog(win, "error", "RAM test failed")
+    assert d.facts()["Address"] == "0x000040" and d.facts()["Bad bits"] == "0x08"
+    fake_session.raises["ram_test"] = RefusedError("the chip is not a RAM.")
+    win.do_ram_test()
+    _wait_idle(app, win)
+    assert _dialog(win, "warn", "RAM test refused").facts()["Reason"] == "the chip is not a RAM."
+    win.close()
+
+
+def test_ram_test_on_a_non_volatile_part_asks_first(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    win = _window_with_chip(app)
+    win.set_chip(_ram_chip(win, non_volatile=True))
+    asked = []
+    answer = [False]
+
+    def confirm(_parent, title, text, **kw):
+        asked.append((title, text, kw))
+        return answer[0]
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    win.do_ram_test()
+    assert fake_session.calls == [] and win.worker is None
+    assert "non-volatile" in asked[0][1] and asked[0][2] == {"danger": True}
+    answer[0] = True
+    win.do_ram_test()
+    _wait_idle(app, win)
+    assert [c[0] for c in fake_session.calls] == ["ram_test"]
+    win.close()
+
+
+def test_ram_test_on_a_volatile_part_does_not_ask(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    def confirm(*a, **k):
+        raise AssertionError("no question for a volatile SRAM")
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    win = _window_with_chip(app)
+    win.set_chip(_ram_chip(win))
+    win.do_ram_test()
+    _wait_idle(app, win)
+    assert [c[0] for c in fake_session.calls] == ["ram_test"]
+    win.close()

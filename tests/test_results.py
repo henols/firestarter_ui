@@ -15,6 +15,7 @@ from firestarter.api import (
 
 from firestarter_ui import results
 from firestarter_ui.chips import Chip
+from firestarter_ui.image_files import BINARY, IHEX, SREC, ImageFormatError, LoadedImage
 from firestarter_ui.results import ERROR, OK, WARN, Run
 
 
@@ -144,6 +145,9 @@ def test_erase():
     assert results.erase_result(RUN, EraseResult()).headline == "Erase complete"
     r = results.erase_result(RUN, EraseResult(blank=outcome([(1, 1)])))
     assert r.level == ERROR
+    sector = results.erase_result(RUN, EraseResult(), 0x10000)
+    assert sector.headline == "Sector erase complete"
+    assert ("Sector", "0x10000") in sector.facts
 
 
 def test_errors_by_type():
@@ -288,3 +292,84 @@ def test_voltage_result_names_the_rail_and_the_last_reading():
     assert dict(r.facts) == {"Rail": "VPE", "Last reading": "24.8 V", "VCC": "5.02 V"}
     none = results.voltage_result(Run("Adjust voltage", None, "x"), "VPP", None)
     assert dict(none.facts) == {"Rail": "VPP"}
+
+
+def test_with_range_puts_the_range_first():
+    r = results.Result(OK, "Read", "Read complete", "sub", [("Size", "2 bytes")])
+    out = results.with_range(r, 0x10, 0x11)
+    assert out.facts == [("Range", "0x000010–0x000011"), ("Size", "2 bytes")]
+    assert r.facts == [("Size", "2 bytes")]
+
+
+def test_checksums_give_the_crc32_and_the_16_bit_sum():
+    import zlib
+
+    from firestarter_ui.results import checksums
+
+    data = b"\xff" * 0x102
+    assert checksums(b"") == [("CRC32", "0x00000000"), ("Checksum", "0x0000")]
+    assert checksums(data) == [
+        ("CRC32", f"0x{zlib.crc32(data):08X}"),
+        ("Checksum", "0x00FE"),  # 0x102 * 0xFF = 0x100FE, kept to 16 bits
+    ]
+
+
+def test_ram_test():
+    from firestarter.api import RamTestResult
+    from firestarter.ram_test import RamTestFailure
+
+    passed = results.ram_test_result(RUN, RamTestResult(passed=True, size=8192, seconds=1.0))
+    assert (passed.level, passed.headline) == (OK, "RAM test passed")
+    assert dict(passed.facts)["Tested"] == "8,192 bytes (8 KiB)"
+    failure = RamTestFailure(element=7, address=0x12, expected=0x55, actual=0x54)
+    failed = results.ram_test_result(
+        RUN, RamTestResult(passed=False, size=8192, seconds=1.0, failure=failure)
+    )
+    facts = dict(failed.facts)
+    assert (failed.level, failed.headline) == (ERROR, "RAM test failed: bad cell at 0x000012")
+    assert (facts["Address"], facts["Expected"], facts["Read"], facts["Bad bits"]) == (
+        "0x000012",
+        "0x55",
+        "0x54",
+        "0x01",
+    )
+    assert facts["Background"].startswith("0x55 (2 of 4)")
+    assert facts["Element"].startswith("2 of 6")
+    assert failed.first_range is None
+    bare = results.ram_test_result(RUN, RamTestResult(passed=False, size=8192, seconds=1.0))
+    assert (bare.level, bare.headline) == (ERROR, "RAM test failed")
+
+
+def test_open_file_result_in_the_chip():
+    image = LoadedImage(b"\xff" * 0x10 + b"\x01", IHEX, 0x10, 0x11)
+    r = results.open_file_result("rom.hex", image, _chip())
+    assert r.level == OK and r.title == "Open"
+    assert dict(r.facts) == {
+        "Format": "Intel HEX",
+        "Address range": "0x000010-0x000010",
+        "Bytes": "17 bytes",
+    }
+    assert results.open_file_result("rom.bin", LoadedImage(b"", BINARY, 0, 0), None).level == OK
+
+
+def test_open_file_result_outside_the_chip():
+    image = LoadedImage(b"\xff" * 0x10010, SREC, 0xFFF0, 0x10010)
+    r = results.open_file_result("rom.s28", image, _chip())
+    assert r.level == WARN and r.headline == "The file has data outside the chip"
+    assert dict(r.facts)["Outside the chip"] == "0x010000-0x01000F"
+    assert r.first_range == (0x10000, 0x1000F)
+    no_chip = results.open_file_result("rom.s28", image, None)
+    assert no_chip.level == OK
+
+
+def test_open_file_result_no_data():
+    r = results.open_file_result("rom.hex", LoadedImage(b"", IHEX, 0, 0), _chip())
+    assert r.level == WARN and r.headline == "The file has no data"
+
+
+def test_file_error_result():
+    r = results.file_error_result("Open", "rom.hex", ImageFormatError("Line 3: bad"))
+    assert r.level == ERROR and r.headline == "Could not read the file"
+    assert r.details == ["Line 3: bad"]
+    saved = results.file_error_result("Save", "x", PermissionError(13, "Permission denied"))
+    assert saved.headline == "Could not save the file" and saved.details == ["Permission denied"]

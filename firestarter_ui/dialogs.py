@@ -48,6 +48,26 @@ def confirm(parent: QWidget | None, title: str, text: str, *, danger: bool = Fal
     return answer == QMessageBox.Yes
 
 
+def ask_save(parent: QWidget | None, title: str, text: str) -> str:
+    """Ask Save / Discard / Cancel. Return ``"save"``, ``"discard"`` or ``"cancel"``."""
+    box = QMessageBox(
+        QMessageBox.Warning,
+        title,
+        text,
+        QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+        parent,
+    )
+    no_min_max(box)
+    box.setDefaultButton(QMessageBox.Save)
+    answer = box.exec()
+    box.deleteLater()
+    if answer == QMessageBox.Save:
+        return "save"
+    if answer == QMessageBox.Discard:
+        return "discard"
+    return "cancel"
+
+
 def warn(parent: QWidget | None, title: str, text: str) -> None:
     """Show a warning with an OK button."""
     box = QMessageBox(QMessageBox.Warning, title, text, QMessageBox.Ok, parent)

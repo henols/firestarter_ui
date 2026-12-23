@@ -11,7 +11,9 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
     the exception into a `Result` (level, headline, facts, details); `MainWindow.show_result`
     logs it and opens `ResultDialog`. A new operation gets a builder in `results.py` and a test
     in `tests/test_results.py`. Classify a failure by its exception type, never by its text.
-  - The safety checks are in the package (`firestarter.api.checks`); the UI adds none of its own.
+  - The safety checks are in the package (`firestarter.api.checks`). The UI adds one: the
+    Start/Size range (`MainWindow._range`) must fit in `chip.size`, because the package does not
+    refuse an out-of-range Read or Write. A refused range runs nothing and says why in the status bar.
   - Make a modal dialog with the helpers in `dialogs.py`: `no_min_max(dialog)` for a QDialog,
     and `get_text` / `confirm` / `warn` in place of the static `QInputDialog` / `QMessageBox`
     functions. A modal dialog has no minimize or maximize button.

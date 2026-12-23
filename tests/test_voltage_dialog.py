@@ -105,9 +105,12 @@ def test_start_needs_a_ready_programmer_and_stop_is_always_on(app):
 
 
 def _window(app, monkeypatch, chip=None):
+    from PySide6.QtCore import QSettings
+
     from firestarter_ui.app import MainWindow
 
     _bench(monkeypatch)
+    QSettings("firestarter", "firestarter-gui").remove("chip")  # an earlier test can leave one
     win = MainWindow()
     win._load_chips()
     win.set_chip(next(c for c in win.chips if c.cli_name == chip) if chip else None)
