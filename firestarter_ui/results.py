@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from firestarter_ui.chips import Chip, format_size
+from firestarter_ui.image_files import BINARY, LoadedImage, describe
 
 OK, WARN, ERROR = "ok", "warn", "error"
 MAX_RANGES = 20  # mismatch ranges listed in the details; the rest are counted
@@ -238,7 +239,9 @@ def chip_id_result(run: Run, result: Any, chips: list[Chip]) -> Result:
     )
 
 
-def erase_result(run: Run, result: Any) -> Result:
+def erase_result(run: Run, result: Any, sector: int | None = None) -> Result:
+    if sector is not None:
+        return _finish(run, OK, "Sector erase complete", [("Sector", f"0x{sector:X}")])
     blank = result.blank
     if blank is None:
         return _finish(run, OK, "Erase complete", [("Blank check", "not done")])
@@ -256,6 +259,35 @@ def erase_result(run: Run, result: Any) -> Result:
         "Erase done, but the chip is not blank",
         [("Not 0xFF", f"{r.bad:,} bytes"), *_compare_facts(r, "First at")[1:]],
         _range_lines(r),
+    )
+
+
+def ram_test_result(run: Run, result: Any) -> Result:
+    if result.passed:
+        return _finish(
+            run,
+            OK,
+            "RAM test passed",
+            [("Tested", _bytes(result.size)), ("Test", "March C-, 4 data backgrounds")],
+        )
+    f = result.failure
+    if f is None:
+        return _finish(run, ERROR, "RAM test failed", [("Tested", _bytes(result.size))])
+    from firestarter.ram_test import describe_element
+
+    background, element = describe_element(f.element)
+    return _finish(
+        run,
+        ERROR,
+        f"RAM test failed: bad cell at {_addr(f.address)}",
+        [
+            ("Address", _addr(f.address)),
+            ("Expected", f"0x{f.expected:02X}"),
+            ("Read", f"0x{f.actual:02X}"),
+            ("Bad bits", f"0x{f.bad_bits:02X}"),
+            ("Background", background),
+            ("Element", element),
+        ],
     )
 
 
@@ -409,6 +441,39 @@ def cancelled_result(run: Run) -> Result:
 
 
 # ---- local operations ------------------------------------------------------------
+
+
+def open_file_result(name: str, image: LoadedImage, chip: Chip | None) -> Result:
+    facts = [("Format", describe(image.fmt))]
+    if image.end > image.start:
+        facts.append(("Address range", f"{_addr(image.start)}-{_addr(image.end - 1)}"))
+    facts.append(("Bytes", _bytes(len(image.data))))
+    if image.fmt != BINARY and image.end == 0:
+        return Result(WARN, "Open", "The file has no data", name, facts)
+    if chip is not None and chip.size and image.end > chip.size:
+        first = max(image.start, chip.size)
+        facts += [
+            ("Chip size", _bytes(chip.size)),
+            ("Outside the chip", f"{_addr(first)}-{_addr(image.end - 1)}"),
+        ]
+        details = [f"Only {_addr(0)}-{_addr(chip.size - 1)} fits in the {chip.part}."]
+        return Result(
+            WARN,
+            "Open",
+            "The file has data outside the chip",
+            name,
+            facts,
+            details,
+            first_range=(first, image.end - 1),
+        )
+    return Result(OK, "Open", "Opened", name, facts)
+
+
+def file_error_result(action: str, name: str, exc: Exception) -> Result:
+    """A file that could not be read or written. ``action`` is "Open", "Save" or "Compare"."""
+    text = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+    verb = {"Save": "save"}.get(action, "read")
+    return Result(ERROR, action, f"Could not {verb} the file", name, [], [text])
 
 
 def compare_file_result(name: str, buffer_size: int, ref_size: int, diffs: list[int]) -> Result:
