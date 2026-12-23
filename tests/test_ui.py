@@ -1066,3 +1066,106 @@ def test_closing_the_window_detaches_the_debug_log(app):
     assert win._detach_log is None
     assert len(logging.getLogger().handlers) == handlers
     win.settings.remove("log/filter")  # the next window starts without Debug
+
+
+def _ram_chip(win, non_volatile=False):
+    return next(c for c in win.chips if c.is_ram and c.non_volatile == non_volatile)
+
+
+def test_the_chip_list_marks_ram_parts(app):
+    from firestarter_ui.chips import load_chips
+
+    chips = load_chips()
+    w27c512 = next(c for c in chips if c.part == "W27C512")
+    assert not w27c512.is_ram and not w27c512.non_volatile
+    assert any(c.is_ram and c.kind == "SRAM" and not c.non_volatile for c in chips)
+    assert any(c.is_ram and c.non_volatile for c in chips)
+    assert all(c.is_ram for c in chips if c.non_volatile)
+
+
+def test_ram_test_is_enabled_only_for_a_ram_chip(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_enabled()
+    assert not win.btns["ram_test"].isEnabled()
+    win.set_chip(_ram_chip(win))
+    win._set_enabled()
+    assert win.hex.data() == b"" and win.btns["ram_test"].isEnabled()
+    win.close()
+
+
+def test_ram_test_passes(app, fake_session):
+    from firestarter.api import RamTestResult
+
+    win = _window_with_chip(app)
+    chip = _ram_chip(win)
+    win.set_chip(chip)
+    win.force.setChecked(True)
+    fake_session.results["ram_test"] = RamTestResult(passed=True, size=2048, seconds=0.1)
+    win.do_ram_test()
+    assert not win.btns["ram_test"].isEnabled()
+    _wait_idle(app, win)
+    method, port, args, kwargs = fake_session.calls[0]
+    assert (method, args, kwargs["force"]) == ("ram_test", (chip.cli_name,), True)
+    assert win.progress.value() == 100
+    assert "ram_test notice" in _log(win, "warn")
+    d = _dialog(win, "warn", "RAM test passed")  # the notice is a warning
+    assert d.facts()["Tested"] == "2,048 bytes (2 KiB)"
+    assert win.btns["ram_test"].isEnabled()
+    win.close()
+
+
+def test_ram_test_failure_and_refusal(app, fake_session):
+    from firestarter.api import RamTestResult, RefusedError
+    from firestarter.ram_test import RamTestFailure
+
+    win = _window_with_chip(app)
+    win.set_chip(_ram_chip(win))
+    failure = RamTestFailure(element=0, address=0x40, expected=0x00, actual=0x08)
+    fake_session.results["ram_test"] = RamTestResult(False, 2048, 0.1, failure)
+    win.do_ram_test()
+    _wait_idle(app, win)
+    d = _dialog(win, "error", "RAM test failed")
+    assert d.facts()["Address"] == "0x000040" and d.facts()["Bad bits"] == "0x08"
+    fake_session.raises["ram_test"] = RefusedError("the chip is not a RAM.")
+    win.do_ram_test()
+    _wait_idle(app, win)
+    assert _dialog(win, "warn", "RAM test refused").facts()["Reason"] == "the chip is not a RAM."
+    win.close()
+
+
+def test_ram_test_on_a_non_volatile_part_asks_first(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    win = _window_with_chip(app)
+    win.set_chip(_ram_chip(win, non_volatile=True))
+    asked = []
+    answer = [False]
+
+    def confirm(_parent, title, text, **kw):
+        asked.append((title, text, kw))
+        return answer[0]
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    win.do_ram_test()
+    assert fake_session.calls == [] and win.worker is None
+    assert "non-volatile" in asked[0][1] and asked[0][2] == {"danger": True}
+    answer[0] = True
+    win.do_ram_test()
+    _wait_idle(app, win)
+    assert [c[0] for c in fake_session.calls] == ["ram_test"]
+    win.close()
+
+
+def test_ram_test_on_a_volatile_part_does_not_ask(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    def confirm(*a, **k):
+        raise AssertionError("no question for a volatile SRAM")
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    win = _window_with_chip(app)
+    win.set_chip(_ram_chip(win))
+    win.do_ram_test()
+    _wait_idle(app, win)
+    assert [c[0] for c in fake_session.calls] == ["ram_test"]
+    win.close()

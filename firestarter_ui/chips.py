@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from firestarter.protocols import SRAM_PROTOCOL_IDS
 from PySide6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
@@ -29,7 +30,13 @@ class Chip:
     pinout: str
     protocol: int
     cli_name: str  # what to pass to the firestarter CLI
+    non_volatile: bool = False  # an SRAM-class part that keeps its data without power
     search_text: str = field(default="", compare=False)
+
+    @property
+    def is_ram(self) -> bool:
+        """True for an SRAM-class protocol: the parts that the RAM test runs on."""
+        return self.protocol in SRAM_PROTOCOL_IDS
 
 
 def format_size(size: int) -> str:
@@ -99,6 +106,7 @@ def load_chips(db=None) -> list[Chip]:
                     pinout=row.get("pinout", ""),
                     protocol=int(programming.get("algorithm", 0)),
                     cli_name=cli_name,
+                    non_volatile=bool(electrical.get("non_volatile", False)),
                     search_text=f"{part_numbers} {manufacturer} {kind}".lower(),
                 )
             )
