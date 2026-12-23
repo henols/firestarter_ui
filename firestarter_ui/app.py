@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from firestarter_ui import (
     dialogs,
+    erase_options,
     firmware_check,
     pin_layout,
     programmers,
@@ -1018,15 +1019,21 @@ class MainWindow(QMainWindow):
 
     def do_erase(self) -> None:
         chip, force = self._chip_and_force()
-        if not dialogs.confirm(
-            self, "Erase chip", f"Erase {chip.part}? This cannot be undone.", danger=True
-        ):
+        opts = erase_options.ask_erase_options(self, chip)
+        if opts is None:
             return
 
         def op(s, progress, notice, cancel):
-            return s.erase(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+            return s.erase(
+                chip.cli_name,
+                sector=opts.sector,
+                blank_check=opts.blank_check,
+                force=force,
+                on_progress=progress,
+                cancel=cancel,
+            )
 
-        self.run("Erase", op, results.erase_result)
+        self.run("Erase", op, lambda run, value: results.erase_result(run, value, opts.sector))
 
     # ---- binary handling ---------------------------------------------
     def _set_buffer(self, data: bytes, label: str) -> None:
