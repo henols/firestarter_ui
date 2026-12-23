@@ -417,6 +417,8 @@ def test_programmer_list_names_numbers_and_marks(app, monkeypatch):
         "Other port…",
     ]
     assert win.refresh_btn.isEnabled()
+    assert win.prog_card.isAncestorOf(win.port)  # the list is in the programmer panel
+    assert win.prog_card.isAncestorOf(win.refresh_btn)
     assert win.current_programmer().port == "/dev/ttyACM0"
     assert win.prog_card.title.text() == "Arduino Uno 1"
     assert win.prog_card.sub.text() == "/dev/ttyACM0"  # only the port under the name
