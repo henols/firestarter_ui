@@ -281,6 +281,13 @@ def test_firmware_results_that_install_nothing():
     assert failed.level == ERROR and failed.details == ["avrdude failed"]
 
 
+def test_with_range_puts_the_range_first():
+    r = results.Result(OK, "Read", "Read complete", "sub", [("Size", "2 bytes")])
+    out = results.with_range(r, 0x10, 0x11)
+    assert out.facts == [("Range", "0x000010–0x000011"), ("Size", "2 bytes")]
+    assert r.facts == [("Size", "2 bytes")]
+
+
 def test_checksums_give_the_crc32_and_the_16_bit_sum():
     import zlib
 

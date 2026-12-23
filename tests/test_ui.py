@@ -1322,6 +1322,185 @@ def test_closing_the_window_detaches_the_debug_log(app):
     win.settings.remove("log/filter")  # the next window starts without Debug
 
 
+def test_empty_range_fields_pass_no_address_or_size(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["blank_check"] = _outcome([])
+    win.do_blank()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert kwargs["address"] is None and kwargs["size"] is None and kwargs["full"] is True
+    assert "Range" not in _dialog(win, "ok", "The chip is blank").facts()
+    win.close()
+
+
+def test_read_passes_the_start_and_size_and_shows_the_range(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0x1000")
+    win.range_size.setText("32")
+    fake_session.results["read"] = bytes(32)
+    win.do_read()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert (kwargs["address"], kwargs["size"]) == (0x1000, 32)
+    d = _dialog(win, "ok", "Read complete")
+    assert d.facts()["Range"] == "0x001000–0x00101F"
+    win.close()
+
+
+def test_write_passes_the_start_and_ignores_the_size(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01\x02\x03", "buffer")
+    win.range_start.setText("0x10")
+    win.range_size.setText("0x99")
+    fake_session.results["write"] = _write_ok()
+    win.do_write()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert kwargs["address"] == 0x10 and "size" not in kwargs
+    assert asked[0]["danger"] is True
+    assert (
+        _dialog(win, "warn", "Write complete and verified").facts()["Range"] == "0x000010–0x000012"
+    )
+    win.close()
+
+
+def test_write_from_zero_asks_without_the_erase_warning(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01", "buffer")
+    fake_session.results["write"] = _write_ok()
+    win.do_write()
+    _wait_idle(app, win)
+    assert asked[0]["danger"] is False
+    assert fake_session.calls[0][3]["address"] is None
+    win.close()
+
+
+def test_verify_goes_to_the_first_difference_in_the_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    win.range_start.setText("0x10")
+    fake_session.results["verify"] = _outcome([(0x14, 0x15)])
+    win.do_verify()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["address"] == 0x10
+    d = _dialog(win, "error", "Verify failed")
+    assert d.facts()["First difference"] == "0x000014"
+    d.buttons["goto"].click()
+    assert win.hex.cursor() == (4, 5)
+    win.close()
+
+
+def test_a_range_that_is_not_a_number_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_size.setText("ten")
+    win.do_read()
+    assert fake_session.calls == []
+    assert win.statusBar().currentMessage() == "Not a valid address"
+    win.close()
+
+
+def test_a_start_past_the_chip_end_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)  # W27C512: 0x10000 bytes
+    win.range_start.setText("0x10000")
+    win.do_read()
+    assert fake_session.calls == []
+    assert win.worker is None
+    assert win.statusBar().currentMessage() == "Start 0x10000 is past the end of W27C512 (0xFFFF)"
+    win.close()
+
+
+def test_a_start_and_size_past_the_chip_end_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0xF000")
+    win.range_size.setText("0x1001")
+    win.do_read()
+    win.do_blank()
+    assert fake_session.calls == []
+    assert win.statusBar().currentMessage() == (
+        "Start + Size runs past the end of W27C512: 0xF000 + 0x1001 > 0x10000"
+    )
+    win.close()
+
+
+def test_a_range_to_the_last_byte_runs(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0xF000")
+    win.range_size.setText("0x1000")
+    fake_session.results["read"] = bytes(0x1000)
+    win.do_read()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["size"] == 0x1000
+    win.close()
+
+
+def test_a_write_or_verify_past_the_chip_end_runs_nothing(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(0x20), "buffer")
+    win.range_start.setText("0xFFF0")
+    win.do_write()
+    win.do_verify()
+    assert fake_session.calls == []
+    assert asked == []  # refused before the write confirm
+    assert win.statusBar().currentMessage() == (
+        "The buffer runs past the end of W27C512: 0xFFF0 + 0x20 > 0x10000"
+    )
+    win.close()
+
+
+def test_a_ranged_read_names_the_range_in_the_buffer_label(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0x1000")
+    win.range_size.setText("0x1000")
+    fake_session.results["read"] = bytes(0x1000)
+    win.do_read()
+    _wait_idle(app, win)
+    assert win.file_label.text().startswith("W27C512 (read @ 0x1000–0x1FFF) · 4,096 bytes · ")
+    win.close()
+
+
+def test_verify_with_a_size_says_the_size_is_ignored(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    win.range_size.setText("0x99")
+    fake_session.results["verify"] = _outcome([])
+    fake_session.gate = threading.Event()
+    win.do_verify()
+    message = win.statusBar().currentMessage()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    assert message == "Working… Verify ignores Size: the buffer sets the size"
+    assert "size" not in fake_session.calls[0][3]
+    win.close()
+
+
+def test_the_pin_layout_action_needs_a_chip(app):
+    win = _window_with_chip(app)
+    assert win.info_act.isEnabled()
+    win.set_chip(None)
+    assert not win.info_act.isEnabled()
+    win.close()
+
+
+def _write_ok():
+    from firestarter.api import WriteResult
+
+    return WriteResult(verify=_outcome([], total=3), timing="0.1s")
+
+
 # ---- editing the buffer in the main window ----
 
 
