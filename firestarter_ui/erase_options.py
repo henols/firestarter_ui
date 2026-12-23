@@ -27,6 +27,10 @@ from firestarter_ui.chips import Chip
 
 SECTOR_FAMILY = "flash_nor_unlock"
 NO_BLANK_AFTER_SECTOR = "The blank check covers the whole chip, so it cannot follow a sector erase"
+SECTOR_HINT = "The address of the sector, in hex (0x10000) or decimal"
+NO_SECTOR_ZERO = (
+    "At address 0 the programmer erases the whole chip. Use Chip erase to clear the first sector"
+)
 
 
 def supports_sector_erase(chip: Chip) -> bool:
@@ -45,13 +49,26 @@ class EraseOptions:
     blank_check: bool
 
 
-def parse_sector(text: str) -> int | None:
-    """The sector address in hex (0x10000) or decimal, or None when it is not a valid address."""
+def parse_sector(text: str, size: int | None = None) -> int | None:
+    """The sector address in hex (0x10000) or decimal, or None when it is not a valid address.
+
+    Address 0 is not a valid sector address: at address 0 the firmware erases the whole chip.
+    With ``size``, an address at or past the end of the chip is not valid either.
+    """
     try:
         value = int(text.strip(), 0)
     except ValueError:
         return None
-    return value if value >= 0 else None
+    if value <= 0 or (size is not None and value >= size):
+        return None
+    return value
+
+
+def _is_zero(text: str) -> bool:
+    try:
+        return int(text.strip(), 0) == 0
+    except ValueError:
+        return False
 
 
 class EraseDialog(QDialog):
@@ -62,6 +79,7 @@ class EraseDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(f"Erase {chip.part}? This cannot be undone."))
 
+        self._size = chip.size
         self.chip_radio: QRadioButton | None = None
         self.sector_radio: QRadioButton | None = None
         self.sector_edit: QLineEdit | None = None
@@ -74,7 +92,7 @@ class EraseDialog(QDialog):
             group.addButton(self.sector_radio)
             self.sector_edit = QLineEdit()
             self.sector_edit.setPlaceholderText("0x10000")
-            self.sector_edit.setToolTip("The address of the sector, in hex (0x10000) or decimal")
+            self.sector_edit.setToolTip(SECTOR_HINT)
             lay.addWidget(self.chip_radio)
             row = QHBoxLayout()
             row.addWidget(self.sector_radio)
@@ -108,11 +126,14 @@ class EraseDialog(QDialog):
         self.blank.setEnabled(not sector)
         self.blank.setToolTip(NO_BLANK_AFTER_SECTOR if sector else "")
         self.erase_btn.setEnabled(not sector or self._sector() is not None)
+        if self.sector_edit is not None:
+            zero = sector and _is_zero(self.sector_edit.text())
+            self.sector_edit.setToolTip(NO_SECTOR_ZERO if zero else SECTOR_HINT)
 
     def _sector(self) -> int | None:
         if not self._sector_selected() or self.sector_edit is None:
             return None
-        return parse_sector(self.sector_edit.text())
+        return parse_sector(self.sector_edit.text(), self._size)
 
     def options(self) -> EraseOptions:
         return EraseOptions(sector=self._sector(), blank_check=self.blank.isChecked())
