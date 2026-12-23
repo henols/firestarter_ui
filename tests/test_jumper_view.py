@@ -28,6 +28,7 @@ def test_the_view_draws_each_header_with_its_instruction_and_notes(app):
     assert settings.notes
     labels = [w.text() for w in view.findChildren(QLabel)]
     assert all(note in labels for note in settings.notes)
+    assert not any(t.startswith("Shield jumpers") for t in labels)  # no caption
     view.grab()  # paints without an error
 
 

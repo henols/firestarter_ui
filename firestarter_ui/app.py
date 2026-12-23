@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QToolButton,
     QVBoxLayout,
@@ -134,28 +135,23 @@ class MainWindow(QMainWindow):
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 12, 12, 12)
-        dev = QHBoxLayout()
-        dev.addWidget(QLabel("Programmer"))
+        pick = QHBoxLayout()
         self.port = QComboBox()
-        self.port.setMinimumWidth(220)
-        self.port.setSizeAdjustPolicy(QComboBox.AdjustToContents)  # names with a mark fit
-        dev.addWidget(self.port)
+        self.port.setToolTip("Programmer")
+        # The list fills the name block; the open list is as wide as the longest name.
+        self.port.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.port.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        pick.addWidget(self.port, 1)
         self.port.currentIndexChanged.connect(self._show_programmer)
         self.port.activated.connect(self._programmer_picked)
         self.refresh_btn = QToolButton()
         self.refresh_btn.setText("⟳")
         self.refresh_btn.setToolTip("Find and probe the connected programmers")
         self.refresh_btn.clicked.connect(self._refresh_ports)
-        dev.addWidget(self.refresh_btn)
-        dev.addStretch()
-        theme_btn = QToolButton()
-        theme_btn.setText("◐")
-        theme_btn.setToolTip("Toggle dark / light")
-        theme_btn.clicked.connect(self.toggle_theme)
-        dev.addWidget(theme_btn)
-        rl.addLayout(dev)
+        pick.addWidget(self.refresh_btn)
 
         self.prog_card = InfoCard(NO_PROGRAMMER_HINT, "No programmer found", columns=5)
+        self.prog_card.name_box.insertLayout(0, pick)
         self.jumpers = JumperView()
         self.prog_card.head.addWidget(self.jumpers, 0, Qt.AlignVCenter)
         self.board_btn = QPushButton("Board settings…")
@@ -396,7 +392,13 @@ class MainWindow(QMainWindow):
         self.port.setCurrentIndex(max(i, 0) if self.programmers else -1)
         self._port_index = self.port.currentIndex()
         self.port.blockSignals(False)
+        self._fit_port_list()
         self._show_programmer()
+
+    def _fit_port_list(self) -> None:
+        """Make the open programmer list as wide as its longest entry."""
+        view = self.port.view()
+        view.setMinimumWidth(view.sizeHintForColumn(0) + 24)
 
     @staticmethod
     def _port_text(p: programmers.Programmer) -> str:
@@ -410,6 +412,7 @@ class MainWindow(QMainWindow):
         )
         for i, p in enumerate(self.programmers):
             self.port.setItemText(i, self._port_text(p))
+        self._fit_port_list()
         self._show_programmer()
         done = next(p for p in self.programmers if p.port == result.port)
         where = programmers.where(done)
