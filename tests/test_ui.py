@@ -588,6 +588,44 @@ def test_blank_check_ok(app, fake_session):
     win.close()
 
 
+def test_erase_passes_the_options_to_the_call(app, fake_session, monkeypatch):
+    from firestarter.api import EraseResult
+
+    from firestarter_ui import erase_options
+    from firestarter_ui.erase_options import EraseOptions
+
+    answers = iter(
+        [EraseOptions(None, False), EraseOptions(0x10000, False), EraseOptions(None, True)]
+    )
+    monkeypatch.setattr(erase_options, "ask_erase_options", lambda *a: next(answers))
+    win = _window_with_chip(app)
+    for result, headline in [
+        (EraseResult(), "Erase complete"),
+        (EraseResult(), "Sector erase complete"),
+        (EraseResult(blank=_outcome([])), "Erase complete: the chip is blank"),
+    ]:
+        fake_session.results["erase"] = result
+        win.do_erase()
+        _wait_idle(app, win)
+        _dialog(win, "ok", headline)
+    assert [(c[3]["sector"], c[3]["blank_check"]) for c in fake_session.calls] == [
+        (None, False),
+        (0x10000, False),
+        (None, True),
+    ]
+    win.close()
+
+
+def test_erase_cancelled_sends_nothing(app, fake_session, monkeypatch):
+    from firestarter_ui import erase_options
+
+    monkeypatch.setattr(erase_options, "ask_erase_options", lambda *a: None)
+    win = _window_with_chip(app)
+    win.do_erase()
+    assert win.worker is None and fake_session.calls == []
+    win.close()
+
+
 def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
     from firestarter.api import WriteResult
 

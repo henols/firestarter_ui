@@ -144,6 +144,9 @@ def test_erase():
     assert results.erase_result(RUN, EraseResult()).headline == "Erase complete"
     r = results.erase_result(RUN, EraseResult(blank=outcome([(1, 1)])))
     assert r.level == ERROR
+    sector = results.erase_result(RUN, EraseResult(), 0x10000)
+    assert sector.headline == "Sector erase complete"
+    assert ("Sector", "0x10000") in sector.facts
 
 
 def test_errors_by_type():

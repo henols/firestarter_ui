@@ -234,7 +234,9 @@ def chip_id_result(run: Run, result: Any, chips: list[Chip]) -> Result:
     )
 
 
-def erase_result(run: Run, result: Any) -> Result:
+def erase_result(run: Run, result: Any, sector: int | None = None) -> Result:
+    if sector is not None:
+        return _finish(run, OK, "Sector erase complete", [("Sector", f"0x{sector:X}")])
     blank = result.blank
     if blank is None:
         return _finish(run, OK, "Erase complete", [("Blank check", "not done")])
