@@ -35,6 +35,155 @@ def test_hexview_compare_and_find(app):
     assert view.diff_offsets() == [255]
 
 
+def _key(view, key, text="", mods=None):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    mods = Qt.NoModifier if mods is None else mods
+    view.keyPressEvent(QKeyEvent(QEvent.KeyPress, key, mods, text))
+
+
+def test_hexview_typing_hex_digits_edits_one_byte_per_undo_step(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    edits = []
+    view.data_edited.connect(lambda: edits.append(1))
+    _key(view, Qt.Key_A, "a")
+    assert view.data() == b"\xa0\x00\x00\x00"
+    assert view.cursor() == (0, 0)  # the second digit goes to the same byte
+    _key(view, Qt.Key_5, "5")
+    assert view.data() == b"\xa5\x00\x00\x00"
+    assert view.cursor() == (1, 1)
+    _key(view, Qt.Key_F, "F")
+    _key(view, Qt.Key_F, "f")
+    assert view.data() == b"\xa5\xff\x00\x00"
+    assert view.undo_stack.count() == 2
+    assert edits
+    view.undo_stack.undo()
+    assert view.data() == b"\xa5\x00\x00\x00"
+    view.undo_stack.undo()
+    assert view.data() == bytes(4)
+    assert view.undo_stack.isClean()
+    view.undo_stack.redo()
+    assert view.data() == b"\xa5\x00\x00\x00"
+
+
+def test_hexview_read_only_blocks_undo_and_keeps_a_half_typed_byte(app):
+    view = HexView()
+    view.set_data(bytes(2))
+    _key(view, Qt.Key_A, "a")
+    view.set_read_only(False)  # no change of state: the first digit stays
+    _key(view, Qt.Key_5, "5")
+    assert view.data() == b"\xa5\x00"
+    view.set_read_only(True)
+    view.undo()
+    assert view.data() == b"\xa5\x00"
+    view.set_read_only(False)
+    view.undo()
+    assert view.data() == bytes(2)
+    view.set_read_only(True)
+    view.redo()
+    assert view.data() == bytes(2)
+    view.set_read_only(False)
+    view.redo()
+    assert view.data() == b"\xa5\x00"
+
+
+def test_hexview_ignores_keys_that_are_not_data(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    _key(view, Qt.Key_G, "g")  # not a hex digit
+    _key(view, Qt.Key_A, "a", Qt.ControlModifier)
+    assert view.data() == bytes(4)
+    view.select_range(0, 1)
+    _key(view, Qt.Key_C, "", Qt.ControlModifier)  # Copy
+    assert QApplication.clipboard().text() == "00 00"
+    assert view.undo_stack.count() == 0
+
+
+def test_hexview_ascii_column_and_tab(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    _key(view, Qt.Key_Tab)
+    assert view.column() == "ascii"
+    _key(view, Qt.Key_H, "H")
+    _key(view, Qt.Key_I, "i")
+    assert view.data() == b"Hi\x00\x00"
+    assert view.undo_stack.count() == 2
+    _key(view, Qt.Key_Tab)
+    assert view.column() == "hex"
+
+
+def test_hexview_arrow_key_ends_a_half_typed_byte(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    _key(view, Qt.Key_7, "7")
+    _key(view, Qt.Key_Right)
+    _key(view, Qt.Key_1, "1")
+    _key(view, Qt.Key_2, "2")
+    assert view.data() == b"\x70\x12\x00\x00"
+    assert view.undo_stack.count() == 2
+
+
+def test_hexview_fill_and_paste(app):
+    view = HexView()
+    view.set_data(bytes(8))
+    view.select_range(1, 5)
+    assert view.fill(b"\xde\xad")
+    assert view.data() == b"\x00\xde\xad\xde\xad\xde\x00\x00"
+    assert view.selection() == (1, 5)
+    view.select_range(6, 6)
+    assert view.paste("0x11 22 33")  # one byte selected: up to the end of the buffer
+    assert view.data()[6:] == b"\x11\x22"
+    view.select_range(0, 1)
+    assert view.paste("aabbcc")  # the selection limits the length
+    assert view.data()[:3] == b"\xaa\xbb\xad"
+    with pytest.raises(ValueError):
+        view.paste("xyz")
+    view.set_column("ascii")
+    view.select_range(2, 2)
+    assert view.paste("OK")
+    assert view.data()[2:4] == b"OK"
+    with pytest.raises(ValueError):
+        view.paste("é")
+    assert len(view.data()) == 8
+    assert view.undo_stack.count() == 4
+    for _ in range(4):
+        view.undo_stack.undo()
+    assert view.data() == bytes(8)
+
+
+def test_hexview_read_only_takes_no_edits(app):
+    view = HexView()
+    view.set_data(bytes(4))
+    view.set_read_only(True)
+    _key(view, Qt.Key_A, "a")
+    assert not view.fill(b"\xff")
+    assert not view.paste("ff")
+    assert view.data() == bytes(4)
+    assert not HexView().editable()  # no data
+
+
+def test_compare_view_counts_the_differences_after_an_edit(app):
+    from firestarter_ui.hexview import CompareView
+
+    view = CompareView()
+    view.left.set_data(bytes(4))
+    view.buffer_changed("buf.bin")
+    view.set_reference(b"\x00\x01\x00\x00", "ref.bin")
+    assert view.right.is_read_only()
+    assert view.diff_offsets() == [1]
+    view.left.select_range(1, 1)
+    view.left.fill(b"\x01")
+    assert view.diff_offsets() == []
+    assert "no differences" in view.right_header.text()
+    view.left.select_range(3, 3)
+    view.left.fill(b"\x09")
+    assert view.diff_offsets() == [3]
+    assert view.left.diff_offsets() == [3]
+    assert "1 difference" in view.right_header.text()
+
+
 def test_main_window_builds(app):
     from firestarter_ui.app import MainWindow
 
@@ -905,7 +1054,15 @@ def test_the_question_boxes_have_no_minimize_or_maximize_button(app, monkeypatch
     monkeypatch.setattr(QMessageBox, "exec", fake_exec(QMessageBox.Cancel))
     assert dialogs.confirm(None, "Erase chip", "Erase?", danger=True) is False
     assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Cancel)
-    assert len(seen) == 4
+    for answer, word in [
+        (QMessageBox.Save, "save"),
+        (QMessageBox.Discard, "discard"),
+        (QMessageBox.Cancel, "cancel"),
+    ]:
+        monkeypatch.setattr(QMessageBox, "exec", fake_exec(answer))
+        assert dialogs.ask_save(None, "Unsaved changes", "Save?") == word
+    assert seen[-1].defaultButton() == seen[-1].button(QMessageBox.Save)
+    assert len(seen) == 7
 
 
 def _bench_rev(monkeypatch, revision):
@@ -1309,7 +1466,7 @@ def test_a_ranged_read_names_the_range_in_the_buffer_label(app, fake_session):
     fake_session.results["read"] = bytes(0x1000)
     win.do_read()
     _wait_idle(app, win)
-    assert win.file_label.text() == "W27C512 (read @ 0x1000–0x1FFF) · 4,096 bytes"
+    assert win.file_label.text().startswith("W27C512 (read @ 0x1000–0x1FFF) · 4,096 bytes · ")
     win.close()
 
 
@@ -1342,6 +1499,145 @@ def _write_ok():
     from firestarter.api import WriteResult
 
     return WriteResult(verify=_outcome([], total=3), timing="0.1s")
+
+
+# ---- editing the buffer in the main window ----
+
+
+def test_an_edit_marks_the_window_and_save_clears_it(app, tmp_path, monkeypatch):
+    import zlib
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from firestarter_ui.app import MainWindow
+
+    src = tmp_path / "rom.bin"
+    src.write_bytes(bytes(16))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(src), ""))
+    win = MainWindow()
+    win.open_file()
+    assert not win.isWindowModified()
+    assert f"CRC32 0x{zlib.crc32(bytes(16)):08X}" in win.file_label.text()
+    win.hex.select_range(0, 1)
+    win.hex.fill(b"\x55")
+    assert win.isWindowModified()
+    assert f"CRC32 0x{zlib.crc32(b'UU' + bytes(14)):08X}" in win.file_label.text()
+    assert "Checksum 0x00AA" in win.file_label.text()
+
+    def no_dialog(*a, **k):
+        raise AssertionError("Save asked for a file")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", no_dialog)
+    assert win.save_act.isEnabled() and win.save_file()  # the opened file: no question
+    assert src.read_bytes() == b"UU" + bytes(14)
+    assert not win.isWindowModified()
+    win.hex.undo_stack.undo()
+    assert win.isWindowModified()  # the file now differs from the buffer
+    assert "Checksum 0x0000" in win.file_label.text()
+
+    other = tmp_path / "copy.bin"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(other), ""))
+    assert win.save_file_as()
+    assert other.read_bytes() == bytes(16)
+    assert not win.isWindowModified()
+    assert "copy.bin" in win.file_label.text()
+    win.setWindowModified(False)
+    win.close()
+
+
+def test_save_without_a_file_asks_and_a_cancel_writes_nothing(app, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._set_buffer(bytes(4), "W27C512 (read)")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: ("", ""))
+    assert win.save_file() is False
+    win.close()
+
+
+def test_a_read_gives_a_clean_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win.force.setChecked(True)
+    win._set_buffer(bytes(4), "old")
+    win.hex.fill(b"\x01")
+    assert win.isWindowModified()
+    fake_session.results["read"] = bytes(range(32))
+    win.do_read()
+    assert win.hex.is_read_only()  # no edits while the operation runs
+    assert not win.paste_act.isEnabled() and not win.fill_act.isEnabled()
+    assert not win.undo_act.isEnabled() and not win.redo_act.isEnabled()
+    before = win.hex.data()
+    win.undo_act.trigger()
+    win.hex.undo()  # the view guards undo too, not only the action
+    assert win.hex.data() == before  # undo does not change the buffer during the read
+    _wait_idle(app, win)
+    assert not win.hex.is_read_only()
+    assert win.hex.data() == bytes(range(32))
+    assert not win.isWindowModified()
+    win.close()
+
+
+def test_paste_and_fill_from_the_edit_menu(app, monkeypatch):
+    from PySide6.QtGui import QGuiApplication
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._set_buffer(bytes(8), "buf")
+    win.hex.select_range(0, 3)
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("ff", True))
+    win.fill_act.trigger()
+    assert win.hex.data() == b"\xff" * 4 + bytes(4)
+    monkeypatch.setattr(dialogs, "get_text", lambda *a, **k: ("zz", True))
+    win.fill_selection()
+    assert win.statusBar().currentMessage() == "Not valid hex"
+    QGuiApplication.clipboard().setText("12 34")
+    win.hex.select_range(4, 4)
+    win.paste_act.trigger()
+    assert win.hex.data()[4:6] == b"\x12\x34"
+    QGuiApplication.clipboard().setText("no hex")
+    before = win.hex.data()
+    win.paste_bytes()
+    assert win.statusBar().currentMessage() == "Not valid hex"
+    assert win.hex.data() == before
+    win.undo_act.trigger()
+    assert win.hex.data()[4:6] == bytes(2)
+    win.redo_act.trigger()
+    assert win.hex.data()[4:6] == b"\x12\x34"
+    win.setWindowModified(False)
+    win.close()
+
+
+@pytest.mark.parametrize("answer", ["cancel", "discard", "save"])
+def test_quit_asks_about_unsaved_changes(app, tmp_path, monkeypatch, answer):
+    from PySide6.QtWidgets import QFileDialog
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.app import MainWindow
+
+    out = tmp_path / "out.bin"
+    asked = []
+    monkeypatch.setattr(dialogs, "ask_save", lambda *a: asked.append(a) or answer)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    win = MainWindow()
+    win.show()
+    win._set_buffer(bytes(4), "buf")
+    assert win.close() is True and not asked  # no edit: no question
+    win.show()
+    win.hex.fill(b"\x07")
+    closed = win.close()
+    assert len(asked) == 1
+    assert closed is (answer != "cancel")
+    assert win.isVisible() is (answer == "cancel")
+    assert out.exists() is (answer == "save")
+    if answer == "save":
+        assert out.read_bytes() == b"\x07" + bytes(3)
+    if answer == "cancel":
+        win.setWindowModified(False)
+        win.close()
 
 
 def _ram_chip(win, non_volatile=False):

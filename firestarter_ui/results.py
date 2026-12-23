@@ -125,6 +125,11 @@ def with_range(result: Result, start: int, end: int) -> Result:
 # ---- chip operations -------------------------------------------------------
 
 
+def checksums(data: bytes) -> list[tuple[str, str]]:
+    """The CRC32 and the 16-bit byte sum of ``data``."""
+    return [("CRC32", f"0x{zlib.crc32(data):08X}"), ("Checksum", f"0x{sum(data) & 0xFFFF:04X}")]
+
+
 def read_result(run: Run, data: bytes) -> Result:
     blank = bool(data) and data.count(0xFF) == len(data)
     return _finish(
@@ -133,8 +138,7 @@ def read_result(run: Run, data: bytes) -> Result:
         "Read complete",
         [
             ("Size", _bytes(len(data))),
-            ("CRC32", f"0x{zlib.crc32(data):08X}"),
-            ("Checksum", f"0x{sum(data) & 0xFFFF:04X}"),
+            *checksums(data),
             ("Blank", "yes (all 0xFF)" if blank else "no"),
         ],
     )

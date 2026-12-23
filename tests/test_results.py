@@ -288,6 +288,19 @@ def test_with_range_puts_the_range_first():
     assert r.facts == [("Size", "2 bytes")]
 
 
+def test_checksums_give_the_crc32_and_the_16_bit_sum():
+    import zlib
+
+    from firestarter_ui.results import checksums
+
+    data = b"\xff" * 0x102
+    assert checksums(b"") == [("CRC32", "0x00000000"), ("Checksum", "0x0000")]
+    assert checksums(data) == [
+        ("CRC32", f"0x{zlib.crc32(data):08X}"),
+        ("Checksum", "0x00FE"),  # 0x102 * 0xFF = 0x100FE, kept to 16 bits
+    ]
+
+
 def test_ram_test():
     from firestarter.api import RamTestResult
     from firestarter.ram_test import RamTestFailure
