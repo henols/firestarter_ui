@@ -26,6 +26,8 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
   - The shield jumpers in the programmer panel (`jumper_view.py`) come from
     `api.jumper_settings(revision, chip)`: the revision in use picks the headers, the chip sets
     the jumpers. The UI only draws them.
+  - Erase, Blank check and Chip ID are enabled only when `api.chip_operations(chip)` says the
+    chip supports them. A disabled one shows the reason as its tooltip.
   - Board settings (`board_settings.py`) shows `Session.hardware_config()` and writes with
     `set_hardware_config`, `calibrate` and `reset_calibration`. The window runs each access in
     its worker (`MainWindow.run(..., with_chip=False, on_done=...)`). A new revision override
@@ -80,7 +82,7 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
 
 The UI shares the `X.Y` line with `firestarter_app` and `firestarter_fw` (now 3.3). The tag is the
 version: `setuptools-scm` reads it, and no file holds it. `pyproject.toml` pins
-`firestarter>=3.3.2b3,<3.4` (3.3.2b3 adds `rail_target`, 3.3.2b2 the firmware release helpers, 3.3.2b1 `hardware_config`; 3.3.1b15 was the first CLI with
+`firestarter>=3.3.2b4,<3.4` (3.3.2b4 adds `chip_operations`, 3.3.2b3 `rail_target`, 3.3.2b2 the firmware release helpers, 3.3.2b1 `hardware_config`; 3.3.1b15 was the first CLI with
 `firestarter.api`). When the
 app and firmware start a new line, change the pin and tag the UI `X.Y.0b1` in the same step. Never tag a UI version below the line of the CLI that it needs.
 `release.yml` stops a tag whose `X.Y` is not the line of the `firestarter>=X.Y.Z` pin.

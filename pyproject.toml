@@ -13,7 +13,7 @@ readme = { file = "README.md", content-type = "text/markdown" }
 license = { file = "LICENSE" }
 dynamic = ["version"]
 requires-python = ">=3.11"
-dependencies = ["firestarter>=3.3.2b3,<3.4", "packaging>=21.0", "PySide6-Essentials>=6.6", "pyserial"]
+dependencies = ["firestarter>=3.3.2b4,<3.4", "packaging>=21.0", "PySide6-Essentials>=6.6", "pyserial"]
 
 [project.optional-dependencies]
 test = ["pytest", "ruff", "mypy"]
