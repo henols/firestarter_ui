@@ -158,12 +158,24 @@ class HexView(QAbstractScrollArea):
 
     # ---- editing ------------------------------------------------------
     def set_read_only(self, read_only: bool) -> None:
+        if read_only == self._read_only:
+            return
         self._read_only = read_only
         self._nibble = False
         self.viewport().update()
 
     def is_read_only(self) -> bool:
         return self._read_only
+
+    def undo(self) -> None:
+        """Undo the last edit, unless the view is read-only."""
+        if not self._read_only:
+            self.undo_stack.undo()
+
+    def redo(self) -> None:
+        """Redo the last undone edit, unless the view is read-only."""
+        if not self._read_only:
+            self.undo_stack.redo()
 
     def editable(self) -> bool:
         return not self._read_only and bool(self._data)

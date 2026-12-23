@@ -114,12 +114,13 @@ class MainWindow(QMainWindow):
         m.addAction(act("&Quit", self.close, "Ctrl+Q"))
         e = self.menuBar().addMenu("&Edit")
         stack = self.hex.undo_stack
-        self.undo_act = stack.createUndoAction(self, "&Undo")
-        self.undo_act.setShortcut(QKeySequence.Undo)
+        # Own actions, not createUndoAction(): those stay enabled while an operation runs.
+        self.undo_act = act("&Undo", self.hex.undo, QKeySequence.Undo)
         e.addAction(self.undo_act)
-        self.redo_act = stack.createRedoAction(self, "&Redo")
-        self.redo_act.setShortcut(QKeySequence.Redo)
+        self.redo_act = act("&Redo", self.hex.redo, QKeySequence.Redo)
         e.addAction(self.redo_act)
+        stack.canUndoChanged.connect(self._undo_enabled)
+        stack.canRedoChanged.connect(self._undo_enabled)
         e.addSeparator()
         self.paste_act = act("&Paste", self.paste_bytes, QKeySequence.Paste)
         e.addAction(self.paste_act)
@@ -352,8 +353,14 @@ class MainWindow(QMainWindow):
         self.save_as_act.setEnabled(have_data)
         self.paste_act.setEnabled(have_data and not busy)
         self.fill_act.setEnabled(have_data and not busy)
+        self._undo_enabled()
         for b in self.diff_btns:
             b.setEnabled(self.compare.has_reference())
+
+    def _undo_enabled(self) -> None:
+        busy = self.busy()
+        self.undo_act.setEnabled(self.hex.undo_stack.canUndo() and not busy)
+        self.redo_act.setEnabled(self.hex.undo_stack.canRedo() and not busy)
 
     def _reference_changed(self) -> None:
         self._set_enabled()

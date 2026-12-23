@@ -68,6 +68,27 @@ def test_hexview_typing_hex_digits_edits_one_byte_per_undo_step(app):
     assert view.data() == b"\xa5\x00\x00\x00"
 
 
+def test_hexview_read_only_blocks_undo_and_keeps_a_half_typed_byte(app):
+    view = HexView()
+    view.set_data(bytes(2))
+    _key(view, Qt.Key_A, "a")
+    view.set_read_only(False)  # no change of state: the first digit stays
+    _key(view, Qt.Key_5, "5")
+    assert view.data() == b"\xa5\x00"
+    view.set_read_only(True)
+    view.undo()
+    assert view.data() == b"\xa5\x00"
+    view.set_read_only(False)
+    view.undo()
+    assert view.data() == bytes(2)
+    view.set_read_only(True)
+    view.redo()
+    assert view.data() == bytes(2)
+    view.set_read_only(False)
+    view.redo()
+    assert view.data() == b"\xa5\x00"
+
+
 def test_hexview_ignores_keys_that_are_not_data(app):
     view = HexView()
     view.set_data(bytes(4))
@@ -1270,6 +1291,11 @@ def test_a_read_gives_a_clean_buffer(app, fake_session):
     win.do_read()
     assert win.hex.is_read_only()  # no edits while the operation runs
     assert not win.paste_act.isEnabled() and not win.fill_act.isEnabled()
+    assert not win.undo_act.isEnabled() and not win.redo_act.isEnabled()
+    before = win.hex.data()
+    win.undo_act.trigger()
+    win.hex.undo()  # the view guards undo too, not only the action
+    assert win.hex.data() == before  # undo does not change the buffer during the read
     _wait_idle(app, win)
     assert not win.hex.is_read_only()
     assert win.hex.data() == bytes(range(32))
