@@ -43,10 +43,12 @@ from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.firmware_dialog import FirmwareDialog, install_board
+from firestarter_ui.fit_dialog import FitDialog
 from firestarter_ui.hexview import CompareView
 from firestarter_ui.jumper_view import JumperView
 from firestarter_ui.log_panel import LogBridge, LogPanel
 from firestarter_ui.result_dialog import ResultDialog
+from firestarter_ui.split_dialog import SplitDialog
 
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
@@ -84,6 +86,8 @@ class MainWindow(QMainWindow):
         self._port_index = -1  # the programmer list entry to go back to from "Other port…"
         self._detach_log: Callable[[], None] | None = None  # set while the Debug log is on
         self._log_sizes: list[int] = []  # the split sizes before the log was collapsed
+        self._label = ""  # the name of the buffer in the hex header
+        self._stem = "image"  # the base name for the files made from the buffer
 
         self._build_actions()
         self._build_ui()
@@ -127,6 +131,11 @@ class MainWindow(QMainWindow):
         t.addAction(self.fw_act)
         t.addAction(act("Compare with file…", self.compare_file))
         t.addAction(act("Clear comparison", lambda: self.compare.set_reference(None)))
+        t.addSeparator()
+        self.fit_act = act("Fit binary to chip…", self._fit_buffer)
+        t.addAction(self.fit_act)
+        self.split_act = act("Split binary…", self._split_buffer)
+        t.addAction(self.split_act)
         h = self.menuBar().addMenu("&Help")
         h.addAction(act("About Firestarter…", self.show_about))
 
@@ -328,6 +337,10 @@ class MainWindow(QMainWindow):
             self._cancellable and self.worker is not None and not self.worker.is_cancelling()
         )
         self.save_act.setEnabled(bool(self.hex.data()))
+        chip = self.current_chip()
+        size = len(self.hex.data())
+        self.fit_act.setEnabled(not busy and chip is not None and 0 < size != chip.size)
+        self.split_act.setEnabled(not busy and size > 0)
         for b in self.diff_btns:
             b.setEnabled(self.compare.has_reference())
 
@@ -967,7 +980,7 @@ class MainWindow(QMainWindow):
             return s.read(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
 
         def done(run: results.Run, data: bytes) -> results.Result:
-            self._set_buffer(data, f"{chip.part} (read)")
+            self._set_buffer(data, f"{chip.part} (read)", chip.part)
             return results.read_result(run, data)
 
         self.run("Read", op, done)
@@ -1038,7 +1051,10 @@ class MainWindow(QMainWindow):
         self.run("Erase", op, results.erase_result)
 
     # ---- binary handling ---------------------------------------------
-    def _set_buffer(self, data: bytes, label: str) -> None:
+    def _set_buffer(self, data: bytes, label: str, stem: str | None = None) -> None:
+        self._label = label
+        if stem is not None:
+            self._stem = stem
         self.hex.set_data(data)
         self.compare.buffer_changed(label)
         self.file_label.setText(f"{label} · {len(data):,} bytes")
@@ -1054,8 +1070,81 @@ class MainWindow(QMainWindow):
         if path:
             self.settings.setValue("dir", os.path.dirname(path))
             with open(path, "rb") as fh:
-                self._set_buffer(fh.read(), os.path.basename(path))
+                data = fh.read()
+            name = os.path.basename(path)
             self.log.add(f"Opened {path}", "info")
+            stem = os.path.splitext(name)[0]
+            chip = self.current_chip()
+            fitted = None
+            if chip is not None and data and len(data) != chip.size:
+                fitted = self._ask_fit(data, name, chip)
+            if fitted is None:
+                self._set_buffer(data, name, stem)
+            else:
+                self._set_buffer(fitted, f"{name} (fitted)", stem)
+
+    def _ask_fit(self, data: bytes, name: str, chip: Chip) -> bytes | None:
+        """Ask how to fit ``data`` to ``chip``. Returns the fitted bytes, or None to keep it."""
+        dlg = FitDialog(data, name, chip.part, chip.size, self)
+        try:
+            if dlg.exec() != FitDialog.Accepted:
+                return None
+            fitted = dlg.result_data()
+            offset, fill = dlg.values() or (0, 0)
+        finally:
+            dlg.deleteLater()
+        self.log.add(
+            f"Fitted {name} ({len(data):,} bytes) to {chip.part} ({chip.size:,} bytes) "
+            f"at offset {offset:#x}, fill {fill:02X}",
+            "info",
+        )
+        return fitted
+
+    def _fit_buffer(self) -> None:
+        chip = self.current_chip()
+        data = bytes(self.hex.data())
+        if chip is None or not data:
+            return
+        label = self._label.removesuffix(" (fitted)")
+        fitted = self._ask_fit(data, label, chip)
+        if fitted is not None:
+            self._set_buffer(fitted, f"{label} (fitted)")
+
+    def _split_buffer(self) -> None:
+        data = bytes(self.hex.data())
+        if not data:
+            return
+        chip = self.current_chip()
+        folder = str(self.settings.value("dir", "")) or os.getcwd()
+        dlg = SplitDialog(data, self._stem, chip.size if chip else None, folder, self)
+        try:
+            if dlg.exec() != SplitDialog.Accepted:
+                return
+            files = dlg.files()
+        finally:
+            dlg.deleteLater()
+        if not files:
+            return
+        existing = [os.path.basename(p) for p, _ in files if os.path.exists(p)]
+        if existing and not dialogs.confirm(
+            self,
+            "Split binary",
+            f"Replace {len(existing)} existing file(s)?\n" + "\n".join(existing),
+            danger=True,
+        ):
+            return
+        out_dir = os.path.dirname(files[0][0])
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            for path, part in files:
+                with open(path, "wb") as fh:
+                    fh.write(part)
+        except OSError as e:
+            self.log.add(f"Split binary: {e}", "error")
+            dialogs.warn(self, "Split binary", str(e))
+            return
+        self.settings.setValue("dir", out_dir)
+        self.log.add(f"Saved {len(files)} parts to {out_dir}", "ok")
 
     def save_file(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
