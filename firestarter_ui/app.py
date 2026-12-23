@@ -480,10 +480,9 @@ class MainWindow(QMainWindow):
         if p is None:
             self.prog_card.clear()
             return
-        hw = p.hw_revision or ""
-        if hw and p.hw_override:
-            hw += " (override)"
-        detected = p.hw_detected or p.hw_revision
+        hw = p.hw_revision or NO_VALUE
+        if p.hw_override and p.hw_detected:
+            hw += f" ({p.hw_detected})"
         status = programmers.STATUS_TEXT[p.status]
         firmware = p.fw_version or NO_VALUE
         update = self._update_for(p)
@@ -495,8 +494,7 @@ class MainWindow(QMainWindow):
             [
                 ("Firmware", firmware),
                 ("Board", p.fw_board or NO_VALUE),
-                ("Hardware", hw or NO_VALUE),
-                ("Detected", detected or NO_VALUE),
+                ("Hardware", hw),
                 ("Status", status),
             ],
         )

@@ -422,8 +422,8 @@ def test_programmer_list_names_numbers_and_marks(app, monkeypatch):
     assert win.prog_card.sub.text() == "/dev/ttyACM0"  # only the port under the name
     facts = win.prog_card.facts()
     assert facts["Firmware"] == "3.3.2"
-    assert facts["Hardware"] == "Rev 2.1 (override)"
-    assert facts["Detected"] == "Rev 2.0-class"
+    assert facts["Hardware"] == "Rev 2.1 (Rev 2.0-class)"  # in use (detected)
+    assert "Detected" not in facts
     assert facts["Status"] == "Ready"
     win.close()
 
