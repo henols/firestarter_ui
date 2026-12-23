@@ -275,3 +275,16 @@ def test_firmware_results_that_install_nothing():
     assert declined.level == WARN and declined.headline == "Nothing installed"
     failed = results.firmware_result(FW_RUN, _update("failed", message="avrdude failed"))
     assert failed.level == ERROR and failed.details == ["avrdude failed"]
+
+
+def test_checksums_give_the_crc32_and_the_16_bit_sum():
+    import zlib
+
+    from firestarter_ui.results import checksums
+
+    data = b"\xff" * 0x102
+    assert checksums(b"") == [("CRC32", "0x00000000"), ("Checksum", "0x0000")]
+    assert checksums(data) == [
+        ("CRC32", f"0x{zlib.crc32(data):08X}"),
+        ("Checksum", "0x00FE"),  # 0x102 * 0xFF = 0x100FE, kept to 16 bits
+    ]
