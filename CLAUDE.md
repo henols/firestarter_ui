@@ -32,6 +32,12 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
     probes the programmer again, so the panel and the jumpers follow it. Its results open a
     result dialog only when they are not OK; an OK result goes to the log and the status bar.
     OK writes the changes and closes the dialog when the board has stored them.
+  - Adjust voltage (`voltage_dialog.py`) reads the VPP or VPE rail live with
+    `Session.read_voltage` in the worker while the operator turns the potentiometer. Each
+    `VoltageSample` reaches the GUI thread through `VoltageBridge`. `api.rail_target(chip)` gives
+    the rail, the target and the acceptance window; the reading is red outside the window. Stop
+    and Close set the cancel event: the reading returns and is logged, with no result dialog. The
+    panel button is off for a chip that needs no VPP; Tools → Adjust voltage… is always on.
   - Firmware (`firmware_dialog.py`, `firmware_check.py`): after each probe, `ReleaseCheck` reads
     `Session(None).releases(channel="all")` once (no port is opened).
     **Beta firmware needs a beta UI and a beta `firestarter` package** (`betas_allowed`: the UI
@@ -74,7 +80,7 @@ PySide6 desktop UI for Firestarter. It depends on the `firestarter` package (`fi
 
 The UI shares the `X.Y` line with `firestarter_app` and `firestarter_fw` (now 3.3). The tag is the
 version: `setuptools-scm` reads it, and no file holds it. `pyproject.toml` pins
-`firestarter>=3.3.2b2,<3.4` (3.3.2b2 adds the firmware release helpers, 3.3.2b1 `hardware_config`; 3.3.1b15 was the first CLI with
+`firestarter>=3.3.2b3,<3.4` (3.3.2b3 adds `rail_target`, 3.3.2b2 the firmware release helpers, 3.3.2b1 `hardware_config`; 3.3.1b15 was the first CLI with
 `firestarter.api`). When the
 app and firmware start a new line, change the pin and tag the UI `X.Y.0b1` in the same step. Never tag a UI version below the line of the CLI that it needs.
 `release.yml` stops a tag whose `X.Y` is not the line of the `firestarter>=X.Y.Z` pin.

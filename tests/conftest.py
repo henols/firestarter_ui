@@ -86,6 +86,19 @@ class FakeSession:
     def reset_calibration(self, **kw):
         return self._call("reset_calibration", **kw)
 
+    def read_voltage(self, rail, on_sample, *, cancel=None, timeout=None):
+        """Sends a ``VoltageSample`` for each mV in ``results["read_voltage"]`` (default one
+        12.0 V reading), then reads until ``cancel`` is set, as the real reading does."""
+        from firestarter.api import VoltageSample
+
+        FakeSession.calls.append(("read_voltage", self.port, (rail,), {}))
+        if "read_voltage" in FakeSession.raises:
+            raise FakeSession.raises["read_voltage"]
+        for mv in FakeSession.results.get("read_voltage", [12000]):
+            on_sample(VoltageSample(rail, mv, 5000))
+        if cancel is not None:
+            cancel.wait(5)
+
     def releases(self, **kw):
         """Not recorded in ``calls``: the window reads them in its own thread after a probe."""
         FakeSession.release_reads.append(kw)
