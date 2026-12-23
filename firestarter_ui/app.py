@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -36,6 +37,7 @@ from firestarter_ui import (
     results,
     theme,
     worker,
+    write_options,
 )
 from firestarter_ui.about import AboutDialog
 from firestarter_ui.board_settings import BoardSettingsDialog
@@ -49,6 +51,7 @@ from firestarter_ui.jumper_view import JumperView
 from firestarter_ui.log_panel import LogBridge, LogPanel
 from firestarter_ui.result_dialog import ResultDialog
 from firestarter_ui.split_dialog import SplitDialog
+from firestarter_ui.write_options_dialog import WriteOptionsDialog
 
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
@@ -80,6 +83,7 @@ class MainWindow(QMainWindow):
         self.db: Any = None  # the firestarter EpromDatabase, shared by the chip list and sessions
         self.chips: list[Chip] = []
         self._chip: Chip | None = None
+        self._write_options = write_options.DEFAULT
         self.picker: ChipPicker | None = None
         self.programmers: list[programmers.Programmer] = []
         self.probe_thread: programmers.ProbeThread | None = None
@@ -203,6 +207,11 @@ class MainWindow(QMainWindow):
             b.clicked.connect(getattr(self, f"do_{key}"))
             self.btns[key] = b
             acts.addWidget(b)
+            if key == "write":
+                self.write_opts_btn = QPushButton("Advanced…")
+                self.write_opts_btn.setToolTip("Write options for the selected chip")
+                self.write_opts_btn.clicked.connect(self.edit_write_options)
+                acts.addWidget(self.write_opts_btn)
         self.btns["ram_test"].setToolTip(
             "Test an SRAM with March C-. The test overwrites every cell."
         )
@@ -215,6 +224,10 @@ class MainWindow(QMainWindow):
         self.force.setToolTip("Go on even if the chip ID, VPP or VCC check fails")
         acts.addWidget(self.force)
         rl.addLayout(acts)
+        self.write_opts_label = QLabel()
+        self.write_opts_label.setObjectName("warn")
+        self.write_opts_label.hide()
+        rl.addWidget(self.write_opts_label)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 100)
@@ -297,12 +310,32 @@ class MainWindow(QMainWindow):
             self.picker.open_for(self._chip)
 
     def set_chip(self, chip: Chip | None) -> None:
+        if self._write_options != write_options.DEFAULT and getattr(
+            self._chip, "cli_name", None
+        ) != getattr(chip, "cli_name", None):
+            self.log.add("Write options reset to the defaults for the new chip", "info")
+            self._set_write_options(write_options.DEFAULT)
         self._chip = chip
         self.card.show_chip(chip)
         self._show_jumpers()
         if chip is not None:
             self.settings.setValue("chip", chip.cli_name)
         self._set_enabled()
+
+    def edit_write_options(self) -> None:
+        chip = self.current_chip()
+        if chip is None:
+            return
+        dlg = WriteOptionsDialog(chip, self._write_options, self)
+        if dlg.exec() == QDialog.Accepted:
+            self._set_write_options(dlg.options())
+        dlg.deleteLater()
+
+    def _set_write_options(self, options: write_options.WriteOptions) -> None:
+        self._write_options = options
+        words = write_options.summary(options)
+        self.write_opts_label.setText("Write options: " + ", ".join(words))
+        self.write_opts_label.setVisible(bool(words))
 
     def show_pin_layout(self) -> None:
         chip = self.current_chip()
@@ -327,6 +360,7 @@ class MainWindow(QMainWindow):
         self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
+        self.write_opts_btn.setEnabled(have_chip and not busy)
         self.info_act.setEnabled(have_chip)
         board = self._board_ready()
         self.board_btn.setEnabled(board)
@@ -983,19 +1017,20 @@ class MainWindow(QMainWindow):
     def do_write(self) -> None:
         chip, force = self._chip_and_force()
         data = bytes(self.hex.data())
-        if not dialogs.confirm(
-            self,
-            "Write chip",
-            f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten.",
-        ):
+        options = write_options.for_chip(self._write_options, chip)
+        words = write_options.summary(options)
+        text = f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten."
+        if words:
+            text += "\n\nWrite options: " + ", ".join(words)
+        if not dialogs.confirm(self, "Write chip", text):
             return
+        kwargs = write_options.write_kwargs(options)
 
         def op(s, progress, notice, cancel):
             return s.write(
                 chip.cli_name,
                 data,
-                verify=True,
-                full=True,
+                **kwargs,
                 force=force,
                 on_progress=progress,
                 on_notice=notice,

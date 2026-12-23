@@ -31,6 +31,8 @@ class Chip:
     protocol: int
     cli_name: str  # what to pass to the firestarter CLI
     non_volatile: bool = False  # an SRAM-class part that keeps its data without power
+    can_erase: bool = False  # the package sets FLAG_CAN_ERASE for this row
+    pulse_us: int = 0  # database program pulse width; 0 selects the firmware default
     search_text: str = field(default="", compare=False)
 
     @property
@@ -83,6 +85,8 @@ def load_chips(db=None) -> list[Chip]:
         from firestarter.database import EpromDatabase
 
         db = EpromDatabase()
+    from firestarter.erase_support import erase_accepted
+
     qualified = db.names_needing_qualifier()
     chips: list[Chip] = []
     for manufacturer, rows in db.proms.items():
@@ -107,6 +111,8 @@ def load_chips(db=None) -> list[Chip]:
                     protocol=int(programming.get("algorithm", 0)),
                     cli_name=cli_name,
                     non_volatile=bool(electrical.get("non_volatile", False)),
+                    can_erase=erase_accepted(kind, programming.get("algorithm"), row.get("pinout")),
+                    pulse_us=int(programming.get("pulse_duration_us") or 0),
                     search_text=f"{part_numbers} {manufacturer} {kind}".lower(),
                 )
             )
