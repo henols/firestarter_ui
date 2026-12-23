@@ -645,6 +645,65 @@ def test_write_shows_the_notice_and_the_verify(app, fake_session, monkeypatch):
     win.close()
 
 
+def test_write_options_go_to_the_call_and_reset_on_a_chip_change(app, fake_session, monkeypatch):
+    from firestarter.api import WriteResult
+
+    from firestarter_ui import dialogs
+    from firestarter_ui.write_options import DEFAULT, WriteOptions
+
+    asked = []
+    monkeypatch.setattr(
+        dialogs, "confirm", lambda parent, title, text, **k: asked.append(text) or True
+    )
+    win = _window_with_chip(app)
+    win.show()
+    win._set_buffer(b"\x01\x02", "buffer")
+    assert win.write_opts_btn.isEnabled()
+    assert win.write_opts_label.isHidden()
+    win._set_write_options(
+        WriteOptions(verify=False, skip_erase=True, skip_sdp_unlock=True, pulse_us=200)
+    )
+    assert not win.write_opts_label.isHidden()
+    assert "no verify" in win.write_opts_label.text()
+    fake_session.results["write"] = WriteResult(verify=None, timing="0.1s")
+    win.do_write()
+    _wait_idle(app, win)
+    kw = fake_session.calls[0][3]
+    assert (kw["verify"], kw["full"], kw["skip_erase"], kw["pulse_us"]) == (False, False, True, 200)
+    assert kw["skip_sdp_unlock"] is False  # W27C512 has no SDP
+    assert "skip erase" in asked[0] and "skip SDP unlock" not in asked[0]
+
+    win.set_chip(win.current_chip())  # the same chip keeps its options
+    assert win._write_options != DEFAULT
+    win.set_chip(next(c for c in win.chips if c.part == "27128"))
+    assert win._write_options == DEFAULT
+    assert win.write_opts_label.isHidden()
+    assert any("Write options reset" in t for t in _log(win))
+    win.close()
+
+
+def test_write_options_dialog_shows_only_the_options_of_the_chip(app):
+    from firestarter_ui.chips import load_chips
+    from firestarter_ui.write_options import DEFAULT, WriteOptions
+    from firestarter_ui.write_options_dialog import WriteOptionsDialog
+
+    chips = {c.cli_name: c for c in load_chips()}
+    eeprom = WriteOptionsDialog(chips["AT28C256"], DEFAULT)
+    assert not eeprom.skip_sdp_unlock.isHidden()
+    assert eeprom.skip_erase.isHidden() and eeprom.pulse_row.isHidden()
+    assert eeprom.vpe_as_vpp.isHidden() and not eeprom.verify.isHidden()
+
+    eprom = WriteOptionsDialog(chips["W27C512"], WriteOptions(skip_sdp_unlock=True))
+    assert eprom.skip_sdp_unlock.isHidden() and not eprom.vpe_as_vpp.isHidden()
+    assert eprom.verify.isChecked() and not eprom.pulse_us.isEnabled()
+    eprom.pulse.setChecked(True)
+    eprom.pulse_us.setValue(300)
+    eprom.verify.setChecked(False)
+    assert eprom.options() == WriteOptions(verify=False, pulse_us=300)
+    eprom.reset()
+    assert eprom.options() == DEFAULT
+
+
 def test_errors_are_shown_by_type(app, fake_session):
     from firestarter.api import OperationFailedError, RefusedError, SerialError
 
