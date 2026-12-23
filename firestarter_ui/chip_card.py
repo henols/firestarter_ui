@@ -43,17 +43,16 @@ class InfoCard(QFrame):
         self._columns = columns
         self._lay = QVBoxLayout(self)
         self.head = QHBoxLayout()
-        name = QVBoxLayout()
-        self.name_box = name
+        self.name_box = QVBoxLayout()
         self.title = QLabel(empty_title)
         self.title.setObjectName("title")
         self.sub = QLabel(hint)
         self.sub.setObjectName("muted")
         self.sub.setWordWrap(True)
-        name.addWidget(self.title)
-        name.addWidget(self.sub)
+        self.name_box.addWidget(self.title)
+        self.name_box.addWidget(self.sub)
         if vertical:
-            name.addStretch()
+            self.name_box.addStretch()
         self.grid = QGridLayout()
         self.grid.setHorizontalSpacing(24)
         self.grid.setVerticalSpacing(2)
@@ -62,15 +61,15 @@ class InfoCard(QFrame):
         self.grid.setColumnStretch(columns, 1)  # keep the facts at the left
 
         if vertical:
-            self.head.addLayout(name, 1)
+            self.head.addLayout(self.name_box, 1)
             self._lay.addLayout(self.head)
             self._lay.addSpacing(6)
             self._lay.addLayout(self.grid)
         else:
             box = QWidget()
             box.setFixedWidth(self.NAME_WIDTH)
-            box.setLayout(name)
-            name.setContentsMargins(0, 0, 0, 0)
+            box.setLayout(self.name_box)
+            self.name_box.setContentsMargins(0, 0, 0, 0)
             self.head.addWidget(box, 0, Qt.AlignVCenter)
             self.head.addSpacing(24)
             facts = QWidget()

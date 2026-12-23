@@ -10,11 +10,12 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -22,7 +23,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
-    QSizePolicy,
     QSplitter,
     QToolButton,
     QVBoxLayout,
@@ -31,12 +31,15 @@ from PySide6.QtWidgets import (
 
 from firestarter_ui import (
     dialogs,
+    erase_options,
     firmware_check,
+    image_files,
     pin_layout,
     programmers,
     results,
     theme,
     worker,
+    write_options,
 )
 from firestarter_ui.about import AboutDialog
 from firestarter_ui.board_settings import BoardSettingsDialog
@@ -44,16 +47,20 @@ from firestarter_ui.chip_card import NO_VALUE, ChipCard, InfoCard
 from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.firmware_dialog import FirmwareDialog, install_board
+from firestarter_ui.fit_dialog import FitDialog
 from firestarter_ui.hexview import CompareView
 from firestarter_ui.jumper_view import JumperView
 from firestarter_ui.log_panel import LogBridge, LogPanel
 from firestarter_ui.result_dialog import ResultDialog
+from firestarter_ui.split_dialog import SplitDialog
+from firestarter_ui.write_options_dialog import WriteOptionsDialog
 
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
 Builder = Callable[[results.Run, Any], results.Result | None]  # None: no result dialog
 RESTART_MS = 1500  # the wait for a board to start its new firmware before the ports are listed
 OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
+MAX_RECENT = 8  # the files in File > Open recent
 
 
 class MainWindow(QMainWindow):
@@ -79,16 +86,20 @@ class MainWindow(QMainWindow):
         self.db: Any = None  # the firestarter EpromDatabase, shared by the chip list and sessions
         self.chips: list[Chip] = []
         self._chip: Chip | None = None
+        self._write_options = write_options.DEFAULT
         self.picker: ChipPicker | None = None
         self.programmers: list[programmers.Programmer] = []
         self.probe_thread: programmers.ProbeThread | None = None
         self._port_index = -1  # the programmer list entry to go back to from "Other port…"
         self._detach_log: Callable[[], None] | None = None  # set while the Debug log is on
         self._log_sizes: list[int] = []  # the split sizes before the log was collapsed
+        self._label = ""  # the name of the buffer in the hex header
+        self._stem = "image"  # the base name for the files made from the buffer
 
         self._build_actions()
         self._build_ui()
         self._restore_log()
+        self.setAcceptDrops(True)
         self.log.add("Loading chip database…", "info")
         QTimer.singleShot(0, self._load_chips)
         QTimer.singleShot(0, self._refresh_ports)
@@ -104,8 +115,10 @@ class MainWindow(QMainWindow):
             return a
 
         m = self.menuBar().addMenu("&File")
-        m.addAction(act("&Open binary…", self.open_file, "Ctrl+O"))
-        self.save_act = act("&Save binary as…", self.save_file, "Ctrl+S")
+        m.addAction(act("&Open…", self.open_file, "Ctrl+O"))
+        self.recent_menu = m.addMenu("Open &recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.save_act = act("&Save as…", self.save_file, "Ctrl+S")
         m.addAction(self.save_act)
         m.addSeparator()
         m.addAction(act("&Quit", self.close, "Ctrl+Q"))
@@ -128,11 +141,16 @@ class MainWindow(QMainWindow):
         t.addAction(self.fw_act)
         t.addAction(act("Compare with file…", self.compare_file))
         t.addAction(act("Clear comparison", lambda: self.compare.set_reference(None)))
+        t.addSeparator()
+        self.fit_act = act("Fit binary to chip…", self._fit_buffer)
+        t.addAction(self.fit_act)
+        self.split_act = act("Split binary…", self._split_buffer)
+        t.addAction(self.split_act)
         h = self.menuBar().addMenu("&Help")
         h.addAction(act("About Firestarter…", self.show_about))
 
     def _build_ui(self) -> None:
-        # right: device bar, chip card, hex, log
+        # right: programmer card, chip card, hex, log
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 12, 12, 12)
@@ -141,8 +159,7 @@ class MainWindow(QMainWindow):
         self.port.setToolTip("Programmer")
         # The list fills the name block; the open list is as wide as the longest name.
         self.port.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.port.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        pick.addWidget(self.port, 1)
+        pick.addWidget(self.port)
         self.port.currentIndexChanged.connect(self._show_programmer)
         self.port.activated.connect(self._programmer_picked)
         self.refresh_btn = QToolButton()
@@ -187,6 +204,7 @@ class MainWindow(QMainWindow):
             ("verify", "Verify", ""),
             ("blank", "Blank check", ""),
             ("id", "Chip ID", ""),
+            ("ram_test", "RAM test", ""),
             ("erase", "Erase", "danger"),
         ]:
             b = QPushButton(label)
@@ -195,6 +213,14 @@ class MainWindow(QMainWindow):
             b.clicked.connect(getattr(self, f"do_{key}"))
             self.btns[key] = b
             acts.addWidget(b)
+            if key == "write":
+                self.write_opts_btn = QPushButton("Advanced…")
+                self.write_opts_btn.setToolTip("Write options for the selected chip")
+                self.write_opts_btn.clicked.connect(self.edit_write_options)
+                acts.addWidget(self.write_opts_btn)
+        self.btns["ram_test"].setToolTip(
+            "Test an SRAM with March C-. The test overwrites every cell."
+        )
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self.cancel_operation)
         self.cancel_btn.hide()
@@ -219,6 +245,10 @@ class MainWindow(QMainWindow):
         self.force.setToolTip("Go on even if the chip ID, VPP or VCC check fails")
         acts.addWidget(self.force)
         rl.addLayout(acts)
+        self.write_opts_label = QLabel()
+        self.write_opts_label.setObjectName("warn")
+        self.write_opts_label.hide()
+        rl.addWidget(self.write_opts_label)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 100)
@@ -301,12 +331,32 @@ class MainWindow(QMainWindow):
             self.picker.open_for(self._chip)
 
     def set_chip(self, chip: Chip | None) -> None:
+        if self._write_options != write_options.DEFAULT and getattr(
+            self._chip, "cli_name", None
+        ) != getattr(chip, "cli_name", None):
+            self.log.add("Write options reset to the defaults for the new chip", "info")
+            self._set_write_options(write_options.DEFAULT)
         self._chip = chip
         self.card.show_chip(chip)
         self._show_jumpers()
         if chip is not None:
             self.settings.setValue("chip", chip.cli_name)
         self._set_enabled()
+
+    def edit_write_options(self) -> None:
+        chip = self.current_chip()
+        if chip is None:
+            return
+        dlg = WriteOptionsDialog(chip, self._write_options, self)
+        if dlg.exec() == QDialog.Accepted:
+            self._set_write_options(dlg.options())
+        dlg.deleteLater()
+
+    def _set_write_options(self, options: write_options.WriteOptions) -> None:
+        self._write_options = options
+        words = write_options.summary(options)
+        self.write_opts_label.setText("Write options: " + ", ".join(words))
+        self.write_opts_label.setVisible(bool(words))
 
     def show_pin_layout(self) -> None:
         chip = self.current_chip()
@@ -318,20 +368,20 @@ class MainWindow(QMainWindow):
     def _set_enabled(self) -> None:
         busy = self.busy()
         probing = self.probing()  # the probe holds the ports
-        have_chip = self.current_chip() is not None
+        chip = self.current_chip()
+        have_chip = chip is not None
         p = self.current_programmer()
         loader = p is not None and p.is_loader  # no firmware runs: firmware install only
         for key, b in self.btns.items():
-            b.setEnabled(
-                have_chip
-                and not loader
-                and not busy
-                and not probing
-                and (key in ("read", "id", "blank", "erase") or bool(self.hex.data()))
-            )
+            if key == "ram_test":
+                need = chip is not None and chip.is_ram
+            else:
+                need = key in ("read", "id", "blank", "erase") or bool(self.hex.data())
+            b.setEnabled(have_chip and not loader and not busy and not probing and need)
         self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
+        self.write_opts_btn.setEnabled(have_chip and not busy)
         self.info_act.setEnabled(have_chip)
         self.range_start.setEnabled(not busy)
         self.range_size.setEnabled(not busy)
@@ -346,6 +396,10 @@ class MainWindow(QMainWindow):
             self._cancellable and self.worker is not None and not self.worker.is_cancelling()
         )
         self.save_act.setEnabled(bool(self.hex.data()))
+        chip = self.current_chip()
+        size = len(self.hex.data())
+        self.fit_act.setEnabled(not busy and chip is not None and 0 < size != chip.size)
+        self.split_act.setEnabled(not busy and size > 0)
         for b in self.diff_btns:
             b.setEnabled(self.compare.has_reference())
 
@@ -410,13 +464,7 @@ class MainWindow(QMainWindow):
         self.port.setCurrentIndex(max(i, 0) if self.programmers else -1)
         self._port_index = self.port.currentIndex()
         self.port.blockSignals(False)
-        self._fit_port_list()
         self._show_programmer()
-
-    def _fit_port_list(self) -> None:
-        """Make the open programmer list as wide as its longest entry."""
-        view = self.port.view()
-        view.setMinimumWidth(view.sizeHintForColumn(0) + 24)
 
     @staticmethod
     def _port_text(p: programmers.Programmer) -> str:
@@ -430,7 +478,6 @@ class MainWindow(QMainWindow):
         )
         for i, p in enumerate(self.programmers):
             self.port.setItemText(i, self._port_text(p))
-        self._fit_port_list()
         self._show_programmer()
         done = next(p for p in self.programmers if p.port == result.port)
         where = programmers.where(done)
@@ -1051,7 +1098,7 @@ class MainWindow(QMainWindow):
             label = f"{chip.part} (read)"
             if shown and data:
                 label = f"{chip.part} (read @ 0x{start:X}–0x{start + len(data) - 1:X})"
-            self._set_buffer(data, label)
+            self._set_buffer(data, label, chip.part)
             return self._range_result(results.read_result(run, data), start, len(data), shown=shown)
 
         self.run("Read", op, done)
@@ -1064,6 +1111,8 @@ class MainWindow(QMainWindow):
             return
         address, _ = rng  # the file length gives the size
         start = address or 0
+        options = write_options.for_chip(self._write_options, chip)
+        words = write_options.summary(options)
         text = f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten."
         if start:
             text = (
@@ -1071,16 +1120,18 @@ class MainWindow(QMainWindow):
                 "The erase before the write may clear the rest of the chip.\n"
                 "The chip contents will be overwritten."
             )
+        if words:
+            text += "\n\nWrite options: " + ", ".join(words)
         if not dialogs.confirm(self, "Write chip", text, danger=bool(start)):
             return
+        kwargs = write_options.write_kwargs(options)
 
         def op(s, progress, notice, cancel):
             return s.write(
                 chip.cli_name,
                 data,
                 address=address,
-                verify=True,
-                full=True,
+                **kwargs,
                 force=force,
                 on_progress=progress,
                 on_notice=notice,
@@ -1168,18 +1219,45 @@ class MainWindow(QMainWindow):
 
     def do_erase(self) -> None:
         chip, force = self._chip_and_force()
-        if not dialogs.confirm(
-            self, "Erase chip", f"Erase {chip.part}? This cannot be undone.", danger=True
+        opts = erase_options.ask_erase_options(self, chip)
+        if opts is None:
+            return
+
+        def op(s, progress, notice, cancel):
+            return s.erase(
+                chip.cli_name,
+                sector=opts.sector,
+                blank_check=opts.blank_check,
+                force=force,
+                on_progress=progress,
+                cancel=cancel,
+            )
+
+        self.run("Erase", op, lambda run, value: results.erase_result(run, value, opts.sector))
+
+    def do_ram_test(self) -> None:
+        chip, force = self._chip_and_force()
+        if chip.non_volatile and not dialogs.confirm(
+            self,
+            "RAM test",
+            f"Run the RAM test on {chip.part}?\nThe test overwrites every cell: "
+            "the data stored on this non-volatile part is lost.",
+            danger=True,
         ):
             return
 
         def op(s, progress, notice, cancel):
-            return s.erase(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+            return s.ram_test(
+                chip.cli_name, force=force, on_progress=progress, on_notice=notice, cancel=cancel
+            )
 
-        self.run("Erase", op, results.erase_result)
+        self.run("RAM test", op, results.ram_test_result)
 
     # ---- binary handling ---------------------------------------------
-    def _set_buffer(self, data: bytes, label: str) -> None:
+    def _set_buffer(self, data: bytes, label: str, stem: str | None = None) -> None:
+        self._label = label
+        if stem is not None:
+            self._stem = stem
         self.hex.set_data(data)
         self.compare.buffer_changed(label)
         self.file_label.setText(f"{label} · {len(data):,} bytes")
@@ -1187,38 +1265,225 @@ class MainWindow(QMainWindow):
 
     def open_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open binary",
-            str(self.settings.value("dir", "")),
-            "Binary (*.bin *.rom *.eprom *.img);;All files (*)",
+            self, "Open", str(self.settings.value("dir", "")), image_files.OPEN_FILTER
         )
         if path:
-            self.settings.setValue("dir", os.path.dirname(path))
-            with open(path, "rb") as fh:
-                self._set_buffer(fh.read(), os.path.basename(path))
-            self.log.add(f"Opened {path}", "info")
+            self.load_path(path)
+
+    def load_path(self, path: str) -> bool:
+        """Open a binary, Intel HEX or S-record file into the buffer. False when it fails."""
+        name = os.path.basename(path)
+        try:
+            image = image_files.load(path)
+        except (OSError, image_files.ImageFormatError) as exc:
+            self.show_result(results.file_error_result("Open", name, exc))
+            return False
+        stem = os.path.splitext(name)[0]
+        self.settings.setValue("dir", os.path.dirname(path))
+        self._add_recent(path)
+        self.log.add(f"Opened {path}", "info")
+        chip = self.current_chip()
+        if chip is not None and image.data and len(image.data) != chip.size:
+            fitted = self._ask_fit(image.data, name, chip)
+            if fitted is not None:
+                self._set_buffer(fitted, f"{name} (fitted)", stem)
+                return True
+        label = name
+        if image.fmt != image_files.BINARY:
+            label = f"{name} · {image_files.describe(image.fmt)}"
+            if image.end > image.start:
+                label += f" · 0x{image.start:06X}–0x{image.end - 1:06X}"
+        self._set_buffer(image.data, label, stem)
+        res = results.open_file_result(name, image, chip)
+        if res.level == results.OK:
+            self.log_result(res)
+        else:
+            self.show_result(res)
+        return True
+
+    def _ask_fit(self, data: bytes, name: str, chip: Chip) -> bytes | None:
+        """Ask how to fit ``data`` to ``chip``. Returns the fitted bytes, or None to keep it."""
+        dlg = FitDialog(data, name, chip.part, chip.size, self)
+        try:
+            if dlg.exec() != FitDialog.Accepted:
+                return None
+            values = dlg.values()
+            if values is None:
+                return None
+            offset, fill = values
+            fitted = dlg.result_data()
+        finally:
+            dlg.deleteLater()
+        self.log.add(
+            f"Fitted {name} ({len(data):,} bytes) to {chip.part} ({chip.size:,} bytes) "
+            f"at offset {offset:#x}, fill {fill:02X}",
+            "info",
+        )
+        return fitted
+
+    def _fit_buffer(self) -> None:
+        chip = self.current_chip()
+        data = bytes(self.hex.data())
+        if chip is None or not data:
+            return
+        label = self._label.removesuffix(" (fitted)")
+        fitted = self._ask_fit(data, label, chip)
+        if fitted is not None:
+            self._set_buffer(fitted, f"{label} (fitted)")
+
+    def _split_buffer(self) -> None:
+        data = bytes(self.hex.data())
+        if not data:
+            return
+        chip = self.current_chip()
+        folder = str(self.settings.value("dir", "")) or os.getcwd()
+        dlg = SplitDialog(data, self._stem, chip.size if chip else None, folder, self)
+        try:
+            if dlg.exec() != SplitDialog.Accepted:
+                return
+            files = dlg.files()
+        finally:
+            dlg.deleteLater()
+        if not files:
+            return
+        existing = [os.path.basename(p) for p, _ in files if os.path.exists(p)]
+        if existing and not dialogs.confirm(
+            self,
+            "Split binary",
+            f"Replace {len(existing)} existing file(s)?\n" + "\n".join(existing),
+            danger=True,
+        ):
+            return
+        out_dir = os.path.dirname(files[0][0])
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            for path, part in files:
+                with open(path, "wb") as fh:
+                    fh.write(part)
+        except OSError as e:
+            self.log.add(f"Split binary: {e}", "error")
+            dialogs.warn(self, "Split binary", str(e))
+            return
+        self.settings.setValue("dir", out_dir)
+        self.log.add(f"Saved {len(files)} parts to {out_dir}", "ok")
 
     def save_file(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save binary", str(self.settings.value("dir", "")) + "/dump.bin"
+        filters = [f for f, _ in image_files.SAVE_FILTERS]
+        path, selected = QFileDialog.getSaveFileName(
+            self,
+            "Save as",
+            str(self.settings.value("dir", "")) + "/dump.bin",
+            ";;".join(filters),
         )
-        if path:
-            with open(path, "wb") as fh:
-                fh.write(self.hex.data())
-            self.log.add(f"Saved {len(self.hex.data()):,} bytes to {path}", "ok")
+        if not path:
+            return
+        if not os.path.splitext(os.path.basename(path))[1]:
+            path += dict(image_files.SAVE_FILTERS).get(selected, ".bin")
+        data = self.hex.data()
+        try:
+            fmt = image_files.save(path, data)
+        except (OSError, image_files.ImageFormatError) as exc:
+            self.show_result(results.file_error_result("Save", os.path.basename(path), exc))
+            return
+        self.settings.setValue("dir", os.path.dirname(path))
+        self._add_recent(path)
+        self.log.add(f"Saved {len(data):,} bytes to {path} as {image_files.describe(fmt)}", "ok")
 
     def compare_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Compare with…")
-        if path:
-            with open(path, "rb") as fh:
-                ref = fh.read()
-            name = os.path.basename(path)
-            self.compare.set_reference(ref, name)
-            self.show_result(
-                results.compare_file_result(
-                    name, len(self.hex.data()), len(ref), self.compare.diff_offsets()
-                )
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Compare with…", str(self.settings.value("dir", "")), image_files.OPEN_FILTER
+        )
+        if not path:
+            return
+        name = os.path.basename(path)
+        try:
+            ref = image_files.load(path).data
+        except (OSError, image_files.ImageFormatError) as exc:
+            self.show_result(results.file_error_result("Compare", name, exc))
+            return
+        self.compare.set_reference(ref, name)
+        self.show_result(
+            results.compare_file_result(
+                name, len(self.hex.data()), len(ref), self.compare.diff_offsets()
             )
+        )
+
+    # ---- recent files ---------------------------------------------------
+    def _recent_files(self) -> list[str]:
+        value = self.settings.value("recent") or []
+        if isinstance(value, str):  # the INI backend gives a one-item list as a str
+            value = [value]
+        return [str(p) for p in value]
+
+    def _set_recent(self, paths: list[str]) -> None:
+        self.settings.setValue("recent", paths[:MAX_RECENT])
+
+    def _add_recent(self, path: str) -> None:
+        path = os.path.abspath(path)
+        key = os.path.normcase(path)
+        rest = [p for p in self._recent_files() if os.path.normcase(os.path.abspath(p)) != key]
+        self._set_recent([path, *rest])
+
+    def _fill_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        paths = self._recent_files()
+        if not paths:
+            self.recent_menu.addAction("No recent files").setEnabled(False)
+            return
+        for i, path in enumerate(paths, 1):
+            a = self.recent_menu.addAction(
+                f"&{i} {os.path.basename(path)} — {os.path.dirname(path)}"
+            )
+            a.setData(path)
+            a.triggered.connect(self._open_recent)
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction("Clear list").triggered.connect(self._clear_recent)
+
+    def _open_recent(self) -> None:
+        action = self.sender()
+        if isinstance(action, QAction):
+            self.open_recent(str(action.data()))
+
+    def open_recent(self, path: str) -> None:
+        if not os.path.isfile(path):
+            self._set_recent([p for p in self._recent_files() if p != path])
+            self.statusBar().showMessage(f"The file is gone: {path}")
+            self.log.add(f"The recent file is gone: {path}", "warn")
+            return
+        self.load_path(path)
+
+    def _clear_recent(self) -> None:
+        self._set_recent([])
+
+    # ---- drag and drop --------------------------------------------------
+    @staticmethod
+    def _dropped_file(event: QDragEnterEvent | QDropEvent) -> str | None:
+        """The local file that the drag carries, or None if it is not exactly one file."""
+        urls = event.mimeData().urls()
+        if len(urls) != 1 or not urls[0].isLocalFile():
+            return None
+        path = urls[0].toLocalFile()
+        return path if os.path.isfile(path) else None
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if self._dropped_file(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if self._dropped_file(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        path = self._dropped_file(event)
+        if path is None:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.load_path(path)
 
     def goto_address(self) -> None:
         text, ok = dialogs.get_text(self, "Go to address", "Address (hex like 0x1F00, or decimal):")
