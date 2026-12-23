@@ -107,7 +107,7 @@ class HeaderDrawing(QWidget):
 
 
 class JumperView(QWidget):
-    """All headers of one revision family, side by side, with a caption and the notes.
+    """All headers of one revision family, side by side, with the notes.
 
     Hidden when there are no settings (no programmer, or a revision with no known family).
     """
@@ -127,9 +127,6 @@ class JumperView(QWidget):
         self.setVisible(settings is not None)
         if settings is None:
             return
-        caption = QLabel(f"Shield jumpers · Rev {settings.family}")
-        caption.setObjectName("muted")
-        self._lay.addWidget(caption)
         row = QHBoxLayout()
         row.setSpacing(18)
         for header in settings.headers:

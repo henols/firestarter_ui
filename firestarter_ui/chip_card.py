@@ -22,7 +22,8 @@ NO_VALUE = "–"
 
 class InfoCard(QFrame):
     """A title, a line under it and a grid of facts. ``head`` is the top row: a caller can add
-    buttons to it.
+    buttons to it. ``name_box`` holds the title and the line: a caller can insert a row above
+    the title.
 
     With ``vertical`` the facts go below the title; else the card is one row: the title block
     with a fixed width, then the facts. Cards in one-row mode line up with each other.
@@ -43,6 +44,7 @@ class InfoCard(QFrame):
         self._lay = QVBoxLayout(self)
         self.head = QHBoxLayout()
         name = QVBoxLayout()
+        self.name_box = name
         self.title = QLabel(empty_title)
         self.title.setObjectName("title")
         self.sub = QLabel(hint)
