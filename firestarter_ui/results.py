@@ -8,7 +8,7 @@ the facts and the details that the result dialog and the log show. No Qt here.
 from __future__ import annotations
 
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from firestarter_ui.chips import Chip, format_size
@@ -114,6 +114,11 @@ def _region(r: Any) -> str:
     if r.compared == 0:
         return "–"
     return f"{_addr(r.compared_start)}–{_addr(r.compared_end)}"
+
+
+def with_range(result: Result, start: int, end: int) -> Result:
+    """The result with the address range the operation used as its first fact."""
+    return replace(result, facts=[("Range", f"{_addr(start)}–{_addr(end)}"), *result.facts])
 
 
 # ---- chip operations -------------------------------------------------------

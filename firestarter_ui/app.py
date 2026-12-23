@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QProgressBar,
     QPushButton,
@@ -198,6 +199,21 @@ class MainWindow(QMainWindow):
         self.cancel_btn.clicked.connect(self.cancel_operation)
         self.cancel_btn.hide()
         acts.addWidget(self.cancel_btn)
+        acts.addWidget(QLabel("Start"))
+        self.range_start = QLineEdit()
+        self.range_start.setPlaceholderText("0x0")
+        self.range_start.setToolTip("Start address, hex like 0x1000 or decimal. Empty is 0.")
+        self.range_start.setMaximumWidth(90)
+        acts.addWidget(self.range_start)
+        acts.addWidget(QLabel("Size"))
+        self.range_size = QLineEdit()
+        self.range_size.setPlaceholderText("to end")
+        self.range_size.setToolTip(
+            "Size for Read and Blank check; empty is to the end of the chip. "
+            "Verify and Write use the length of the buffer."
+        )
+        self.range_size.setMaximumWidth(90)
+        acts.addWidget(self.range_size)
         acts.addStretch()
         self.force = QCheckBox("Force")
         self.force.setToolTip("Go on even if the chip ID, VPP or VCC check fails")
@@ -316,7 +332,8 @@ class MainWindow(QMainWindow):
         self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
-        self.info_act.setEnabled(have_chip)
+        self.range_start.setEnabled(not busy)
+        self.range_size.setEnabled(not busy)
         board = self._board_ready()
         self.board_btn.setEnabled(board)
         self.board_act.setEnabled(board)
@@ -960,32 +977,86 @@ class MainWindow(QMainWindow):
         assert chip is not None  # the buttons are disabled without a chip
         return chip, self.force.isChecked()
 
+    def _range(self) -> tuple[int | None, int | None] | None:
+        """The Start and Size fields as (address, size); None for an empty field.
+
+        None when a field is not a number: the status bar says so and nothing runs.
+        """
+        try:
+            address = int(self.range_start.text().strip() or "0", 0)
+            size_text = self.range_size.text().strip()
+            size = int(size_text, 0) if size_text else None
+        except ValueError:
+            self.statusBar().showMessage("Not a valid address")
+            return None
+        return address or None, size
+
+    def _range_result(
+        self, result: results.Result, start: int, length: int, *, shown: bool
+    ) -> results.Result:
+        """The result for a range: the first difference becomes an offset in the buffer.
+
+        ``shown`` adds the range as a fact, so only a range other than the whole chip shows it.
+        """
+        if result.first_range is not None:
+            first, last = result.first_range
+            result = replace(result, first_range=(first - start, last - start))
+        if shown:
+            result = results.with_range(result, start, start + length - 1)
+        return result
+
     def do_read(self) -> None:
         chip, force = self._chip_and_force()
+        rng = self._range()
+        if rng is None:
+            return
+        address, size = rng
+        start = address or 0
 
         def op(s, progress, notice, cancel):
-            return s.read(chip.cli_name, force=force, on_progress=progress, cancel=cancel)
+            return s.read(
+                chip.cli_name,
+                address=address,
+                size=size,
+                force=force,
+                on_progress=progress,
+                cancel=cancel,
+            )
 
         def done(run: results.Run, data: bytes) -> results.Result:
             self._set_buffer(data, f"{chip.part} (read)")
-            return results.read_result(run, data)
+            return self._range_result(
+                results.read_result(run, data),
+                start,
+                len(data),
+                shown=bool(start) or size is not None,
+            )
 
         self.run("Read", op, done)
 
     def do_write(self) -> None:
         chip, force = self._chip_and_force()
+        rng = self._range()
+        if rng is None:
+            return
+        address, _ = rng  # the file length gives the size
+        start = address or 0
         data = bytes(self.hex.data())
-        if not dialogs.confirm(
-            self,
-            "Write chip",
-            f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten.",
-        ):
+        text = f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten."
+        if start:
+            text = (
+                f"Write {len(data):,} bytes to {chip.part} from 0x{start:06X}?\n"
+                "The erase before the write may clear the rest of the chip.\n"
+                "The chip contents will be overwritten."
+            )
+        if not dialogs.confirm(self, "Write chip", text, danger=bool(start)):
             return
 
         def op(s, progress, notice, cancel):
             return s.write(
                 chip.cli_name,
                 data,
+                address=address,
                 verify=True,
                 full=True,
                 force=force,
@@ -994,28 +1065,74 @@ class MainWindow(QMainWindow):
                 cancel=cancel,
             )
 
-        self.run("Write", op, lambda run, value: results.write_result(run, len(data), value))
+        self.run(
+            "Write",
+            op,
+            lambda run, value: self._range_result(
+                results.write_result(run, len(data), value),
+                start,
+                len(data),
+                shown=bool(start),
+            ),
+        )
 
     def do_verify(self) -> None:
         chip, force = self._chip_and_force()
+        rng = self._range()
+        if rng is None:
+            return
+        address, _ = rng  # the buffer gives the size
+        start = address or 0
         data = bytes(self.hex.data())
 
         def op(s, progress, notice, cancel):
             return s.verify(
-                chip.cli_name, data, full=True, force=force, on_progress=progress, cancel=cancel
+                chip.cli_name,
+                data,
+                address=address,
+                full=True,
+                force=force,
+                on_progress=progress,
+                cancel=cancel,
             )
 
-        self.run("Verify", op, results.verify_result)
+        self.run(
+            "Verify",
+            op,
+            lambda run, outcome: self._range_result(
+                results.verify_result(run, outcome), start, len(data), shown=bool(start)
+            ),
+        )
 
     def do_blank(self) -> None:
         chip, force = self._chip_and_force()
+        rng = self._range()
+        if rng is None:
+            return
+        address, size = rng
+        start = address or 0
 
         def op(s, progress, notice, cancel):
             return s.blank_check(
-                chip.cli_name, full=True, force=force, on_progress=progress, cancel=cancel
+                chip.cli_name,
+                address=address,
+                size=size,
+                full=True,
+                force=force,
+                on_progress=progress,
+                cancel=cancel,
             )
 
-        self.run("Blank check", op, results.blank_result)
+        def done(run: results.Run, outcome: Any) -> results.Result:
+            length = size if size is not None else chip.size - start
+            return self._range_result(
+                results.blank_result(run, outcome),
+                start,
+                length,
+                shown=bool(start) or size is not None,
+            )
+
+        self.run("Blank check", op, done)
 
     def do_id(self) -> None:
         chip, force = self._chip_and_force()

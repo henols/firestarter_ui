@@ -1066,3 +1066,107 @@ def test_closing_the_window_detaches_the_debug_log(app):
     assert win._detach_log is None
     assert len(logging.getLogger().handlers) == handlers
     win.settings.remove("log/filter")  # the next window starts without Debug
+
+
+def test_empty_range_fields_pass_no_address_or_size(app, fake_session):
+    win = _window_with_chip(app)
+    fake_session.results["blank_check"] = _outcome([])
+    win.do_blank()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert kwargs["address"] is None and kwargs["size"] is None and kwargs["full"] is True
+    assert "Range" not in _dialog(win, "ok", "The chip is blank").facts()
+    win.close()
+
+
+def test_read_passes_the_start_and_size_and_shows_the_range(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0x1000")
+    win.range_size.setText("32")
+    fake_session.results["read"] = bytes(32)
+    win.do_read()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert (kwargs["address"], kwargs["size"]) == (0x1000, 32)
+    d = _dialog(win, "ok", "Read complete")
+    assert d.facts()["Range"] == "0x001000–0x00101F"
+    win.close()
+
+
+def test_write_passes_the_start_and_ignores_the_size(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01\x02\x03", "buffer")
+    win.range_start.setText("0x10")
+    win.range_size.setText("0x99")
+    fake_session.results["write"] = _write_ok()
+    win.do_write()
+    _wait_idle(app, win)
+    kwargs = fake_session.calls[0][3]
+    assert kwargs["address"] == 0x10 and "size" not in kwargs
+    assert asked[0]["danger"] is True
+    assert (
+        _dialog(win, "warn", "Write complete and verified").facts()["Range"] == "0x000010–0x000012"
+    )
+    win.close()
+
+
+def test_write_from_zero_asks_without_the_erase_warning(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(b"\x01", "buffer")
+    fake_session.results["write"] = _write_ok()
+    win.do_write()
+    _wait_idle(app, win)
+    assert asked[0]["danger"] is False
+    assert fake_session.calls[0][3]["address"] is None
+    win.close()
+
+
+def test_verify_goes_to_the_first_difference_in_the_buffer(app, fake_session):
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    win.range_start.setText("0x10")
+    fake_session.results["verify"] = _outcome([(0x14, 0x15)])
+    win.do_verify()
+    _wait_idle(app, win)
+    assert fake_session.calls[0][3]["address"] == 0x10
+    d = _dialog(win, "error", "Verify failed")
+    assert d.facts()["First difference"] == "0x000014"
+    d.buttons["goto"].click()
+    assert win.hex.cursor() == (4, 5)
+    win.close()
+
+
+def test_a_range_that_is_not_a_number_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_size.setText("ten")
+    win.do_read()
+    assert fake_session.calls == []
+    assert win.statusBar().currentMessage() == "Not a valid address"
+    win.close()
+
+
+def test_a_refused_range_opens_the_refusal(app, fake_session):
+    from firestarter.api import RefusedError
+
+    win = _window_with_chip(app)
+    win.range_start.setText("0x10000000")
+    fake_session.raises["read"] = RefusedError("the start address is past the end of the chip.")
+    win.do_read()
+    _wait_idle(app, win)
+    d = _dialog(win, "warn", "Read refused")
+    assert d.facts()["Reason"] == "the start address is past the end of the chip."
+    win.close()
+
+
+def _write_ok():
+    from firestarter.api import WriteResult
+
+    return WriteResult(verify=_outcome([], total=3), timing="0.1s")
