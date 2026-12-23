@@ -332,6 +332,7 @@ class MainWindow(QMainWindow):
         self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
+        self.info_act.setEnabled(have_chip)
         self.range_start.setEnabled(not busy)
         self.range_size.setEnabled(not busy)
         board = self._board_ready()
@@ -977,10 +978,12 @@ class MainWindow(QMainWindow):
         assert chip is not None  # the buttons are disabled without a chip
         return chip, self.force.isChecked()
 
-    def _range(self) -> tuple[int | None, int | None] | None:
+    def _range(self, chip: Chip, length: int | None = None) -> tuple[int | None, int | None] | None:
         """The Start and Size fields as (address, size); None for an empty field.
 
-        None when a field is not a number: the status bar says so and nothing runs.
+        ``length`` is the buffer length for Write and Verify, which ignore Size. None when a
+        field is not a number or the range runs past the end of the chip: the status bar says
+        so and nothing runs. The package does not refuse every such range itself.
         """
         try:
             address = int(self.range_start.text().strip() or "0", 0)
@@ -989,7 +992,27 @@ class MainWindow(QMainWindow):
         except ValueError:
             self.statusBar().showMessage("Not a valid address")
             return None
+        end = chip.size
+        if end <= 0:  # the database gives no size: nothing to check against
+            return address or None, size
+        if address >= end:
+            self.statusBar().showMessage(
+                f"Start 0x{address:X} is past the end of {chip.part} (0x{end - 1:X})"
+            )
+            return None
+        span = length if length is not None else size
+        if span is not None and address + span > end:
+            what = "The buffer" if length is not None else "Start + Size"
+            self.statusBar().showMessage(
+                f"{what} runs past the end of {chip.part}: 0x{address:X} + 0x{span:X} > 0x{end:X}"
+            )
+            return None
         return address or None, size
+
+    def _size_ignored(self, name: str) -> None:
+        """Say in the status bar that Write and Verify take the size from the buffer."""
+        if self.range_size.text().strip():
+            self.statusBar().showMessage(f"Working… {name} ignores Size: the buffer sets the size")
 
     def _range_result(
         self, result: results.Result, start: int, length: int, *, shown: bool
@@ -1007,11 +1030,12 @@ class MainWindow(QMainWindow):
 
     def do_read(self) -> None:
         chip, force = self._chip_and_force()
-        rng = self._range()
+        rng = self._range(chip)
         if rng is None:
             return
         address, size = rng
         start = address or 0
+        shown = bool(start) or size is not None
 
         def op(s, progress, notice, cancel):
             return s.read(
@@ -1024,24 +1048,22 @@ class MainWindow(QMainWindow):
             )
 
         def done(run: results.Run, data: bytes) -> results.Result:
-            self._set_buffer(data, f"{chip.part} (read)")
-            return self._range_result(
-                results.read_result(run, data),
-                start,
-                len(data),
-                shown=bool(start) or size is not None,
-            )
+            label = f"{chip.part} (read)"
+            if shown and data:
+                label = f"{chip.part} (read @ 0x{start:X}–0x{start + len(data) - 1:X})"
+            self._set_buffer(data, label)
+            return self._range_result(results.read_result(run, data), start, len(data), shown=shown)
 
         self.run("Read", op, done)
 
     def do_write(self) -> None:
         chip, force = self._chip_and_force()
-        rng = self._range()
+        data = bytes(self.hex.data())
+        rng = self._range(chip, len(data))
         if rng is None:
             return
         address, _ = rng  # the file length gives the size
         start = address or 0
-        data = bytes(self.hex.data())
         text = f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten."
         if start:
             text = (
@@ -1065,7 +1087,7 @@ class MainWindow(QMainWindow):
                 cancel=cancel,
             )
 
-        self.run(
+        if self.run(
             "Write",
             op,
             lambda run, value: self._range_result(
@@ -1074,16 +1096,17 @@ class MainWindow(QMainWindow):
                 len(data),
                 shown=bool(start),
             ),
-        )
+        ):
+            self._size_ignored("Write")
 
     def do_verify(self) -> None:
         chip, force = self._chip_and_force()
-        rng = self._range()
+        data = bytes(self.hex.data())
+        rng = self._range(chip, len(data))
         if rng is None:
             return
         address, _ = rng  # the buffer gives the size
         start = address or 0
-        data = bytes(self.hex.data())
 
         def op(s, progress, notice, cancel):
             return s.verify(
@@ -1096,17 +1119,18 @@ class MainWindow(QMainWindow):
                 cancel=cancel,
             )
 
-        self.run(
+        if self.run(
             "Verify",
             op,
             lambda run, outcome: self._range_result(
                 results.verify_result(run, outcome), start, len(data), shown=bool(start)
             ),
-        )
+        ):
+            self._size_ignored("Verify")
 
     def do_blank(self) -> None:
         chip, force = self._chip_and_force()
-        rng = self._range()
+        rng = self._range(chip)
         if rng is None:
             return
         address, size = rng

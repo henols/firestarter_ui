@@ -1153,16 +1153,91 @@ def test_a_range_that_is_not_a_number_runs_nothing(app, fake_session):
     win.close()
 
 
-def test_a_refused_range_opens_the_refusal(app, fake_session):
-    from firestarter.api import RefusedError
+def test_a_start_past_the_chip_end_runs_nothing(app, fake_session):
+    win = _window_with_chip(app)  # W27C512: 0x10000 bytes
+    win.range_start.setText("0x10000")
+    win.do_read()
+    assert fake_session.calls == []
+    assert win.worker is None
+    assert win.statusBar().currentMessage() == "Start 0x10000 is past the end of W27C512 (0xFFFF)"
+    win.close()
 
+
+def test_a_start_and_size_past_the_chip_end_runs_nothing(app, fake_session):
     win = _window_with_chip(app)
-    win.range_start.setText("0x10000000")
-    fake_session.raises["read"] = RefusedError("the start address is past the end of the chip.")
+    win.range_start.setText("0xF000")
+    win.range_size.setText("0x1001")
+    win.do_read()
+    win.do_blank()
+    assert fake_session.calls == []
+    assert win.statusBar().currentMessage() == (
+        "Start + Size runs past the end of W27C512: 0xF000 + 0x1001 > 0x10000"
+    )
+    win.close()
+
+
+def test_a_range_to_the_last_byte_runs(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0xF000")
+    win.range_size.setText("0x1000")
+    fake_session.results["read"] = bytes(0x1000)
     win.do_read()
     _wait_idle(app, win)
-    d = _dialog(win, "warn", "Read refused")
-    assert d.facts()["Reason"] == "the start address is past the end of the chip."
+    assert fake_session.calls[0][3]["size"] == 0x1000
+    win.close()
+
+
+def test_a_write_or_verify_past_the_chip_end_runs_nothing(app, fake_session, monkeypatch):
+    from firestarter_ui import dialogs
+
+    asked = []
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: asked.append(k) or True)
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(0x20), "buffer")
+    win.range_start.setText("0xFFF0")
+    win.do_write()
+    win.do_verify()
+    assert fake_session.calls == []
+    assert asked == []  # refused before the write confirm
+    assert win.statusBar().currentMessage() == (
+        "The buffer runs past the end of W27C512: 0xFFF0 + 0x20 > 0x10000"
+    )
+    win.close()
+
+
+def test_a_ranged_read_names_the_range_in_the_buffer_label(app, fake_session):
+    win = _window_with_chip(app)
+    win.range_start.setText("0x1000")
+    win.range_size.setText("0x1000")
+    fake_session.results["read"] = bytes(0x1000)
+    win.do_read()
+    _wait_idle(app, win)
+    assert win.file_label.text() == "W27C512 (read @ 0x1000–0x1FFF) · 4,096 bytes"
+    win.close()
+
+
+def test_verify_with_a_size_says_the_size_is_ignored(app, fake_session):
+    import threading
+
+    win = _window_with_chip(app)
+    win._set_buffer(bytes(16), "buffer")
+    win.range_size.setText("0x99")
+    fake_session.results["verify"] = _outcome([])
+    fake_session.gate = threading.Event()
+    win.do_verify()
+    message = win.statusBar().currentMessage()
+    fake_session.gate.set()
+    _wait_idle(app, win)
+    assert message == "Working… Verify ignores Size: the buffer sets the size"
+    assert "size" not in fake_session.calls[0][3]
+    win.close()
+
+
+def test_the_pin_layout_action_needs_a_chip(app):
+    win = _window_with_chip(app)
+    assert win.info_act.isEnabled()
+    win.set_chip(None)
+    assert not win.info_act.isEnabled()
     win.close()
 
 
