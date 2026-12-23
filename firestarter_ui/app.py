@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -32,6 +32,7 @@ from firestarter_ui import (
     dialogs,
     erase_options,
     firmware_check,
+    image_files,
     pin_layout,
     programmers,
     results,
@@ -58,6 +59,7 @@ NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
 Builder = Callable[[results.Run, Any], results.Result | None]  # None: no result dialog
 RESTART_MS = 1500  # the wait for a board to start its new firmware before the ports are listed
 OTHER_PORT = "\x00other"  # the data of the "Other port…" entry in the programmer list
+MAX_RECENT = 8  # the files in File > Open recent
 
 
 class MainWindow(QMainWindow):
@@ -96,6 +98,7 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_ui()
         self._restore_log()
+        self.setAcceptDrops(True)
         self.log.add("Loading chip database…", "info")
         QTimer.singleShot(0, self._load_chips)
         QTimer.singleShot(0, self._refresh_ports)
@@ -111,8 +114,10 @@ class MainWindow(QMainWindow):
             return a
 
         m = self.menuBar().addMenu("&File")
-        m.addAction(act("&Open binary…", self.open_file, "Ctrl+O"))
-        self.save_act = act("&Save binary as…", self.save_file, "Ctrl+S")
+        m.addAction(act("&Open…", self.open_file, "Ctrl+O"))
+        self.recent_menu = m.addMenu("Open &recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.save_act = act("&Save as…", self.save_file, "Ctrl+S")
         m.addAction(self.save_act)
         m.addSeparator()
         m.addAction(act("&Quit", self.close, "Ctrl+Q"))
@@ -1116,26 +1121,41 @@ class MainWindow(QMainWindow):
 
     def open_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open binary",
-            str(self.settings.value("dir", "")),
-            "Binary (*.bin *.rom *.eprom *.img);;All files (*)",
+            self, "Open", str(self.settings.value("dir", "")), image_files.OPEN_FILTER
         )
         if path:
-            self.settings.setValue("dir", os.path.dirname(path))
-            with open(path, "rb") as fh:
-                data = fh.read()
-            name = os.path.basename(path)
-            self.log.add(f"Opened {path}", "info")
-            stem = os.path.splitext(name)[0]
-            chip = self.current_chip()
-            fitted = None
-            if chip is not None and data and len(data) != chip.size:
-                fitted = self._ask_fit(data, name, chip)
-            if fitted is None:
-                self._set_buffer(data, name, stem)
-            else:
+            self.load_path(path)
+
+    def load_path(self, path: str) -> bool:
+        """Open a binary, Intel HEX or S-record file into the buffer. False when it fails."""
+        name = os.path.basename(path)
+        try:
+            image = image_files.load(path)
+        except (OSError, image_files.ImageFormatError) as exc:
+            self.show_result(results.file_error_result("Open", name, exc))
+            return False
+        stem = os.path.splitext(name)[0]
+        self.settings.setValue("dir", os.path.dirname(path))
+        self._add_recent(path)
+        self.log.add(f"Opened {path}", "info")
+        chip = self.current_chip()
+        if chip is not None and image.data and len(image.data) != chip.size:
+            fitted = self._ask_fit(image.data, name, chip)
+            if fitted is not None:
                 self._set_buffer(fitted, f"{name} (fitted)", stem)
+                return True
+        label = name
+        if image.fmt != image_files.BINARY:
+            label = f"{name} · {image_files.describe(image.fmt)}"
+            if image.end > image.start:
+                label += f" · 0x{image.start:06X}–0x{image.end - 1:06X}"
+        self._set_buffer(image.data, label, stem)
+        res = results.open_file_result(name, image, chip)
+        if res.level == results.OK:
+            self.log_result(res)
+        else:
+            self.show_result(res)
+        return True
 
     def _ask_fit(self, data: bytes, name: str, chip: Chip) -> bytes | None:
         """Ask how to fit ``data`` to ``chip``. Returns the fitted bytes, or None to keep it."""
@@ -1204,26 +1224,122 @@ class MainWindow(QMainWindow):
         self.log.add(f"Saved {len(files)} parts to {out_dir}", "ok")
 
     def save_file(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save binary", str(self.settings.value("dir", "")) + "/dump.bin"
+        filters = [f for f, _ in image_files.SAVE_FILTERS]
+        path, selected = QFileDialog.getSaveFileName(
+            self,
+            "Save as",
+            str(self.settings.value("dir", "")) + "/dump.bin",
+            ";;".join(filters),
         )
-        if path:
-            with open(path, "wb") as fh:
-                fh.write(self.hex.data())
-            self.log.add(f"Saved {len(self.hex.data()):,} bytes to {path}", "ok")
+        if not path:
+            return
+        if not os.path.splitext(os.path.basename(path))[1]:
+            path += dict(image_files.SAVE_FILTERS).get(selected, ".bin")
+        data = self.hex.data()
+        try:
+            fmt = image_files.save(path, data)
+        except (OSError, image_files.ImageFormatError) as exc:
+            self.show_result(results.file_error_result("Save", os.path.basename(path), exc))
+            return
+        self.settings.setValue("dir", os.path.dirname(path))
+        self._add_recent(path)
+        self.log.add(f"Saved {len(data):,} bytes to {path} as {image_files.describe(fmt)}", "ok")
 
     def compare_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Compare with…")
-        if path:
-            with open(path, "rb") as fh:
-                ref = fh.read()
-            name = os.path.basename(path)
-            self.compare.set_reference(ref, name)
-            self.show_result(
-                results.compare_file_result(
-                    name, len(self.hex.data()), len(ref), self.compare.diff_offsets()
-                )
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Compare with…", str(self.settings.value("dir", "")), image_files.OPEN_FILTER
+        )
+        if not path:
+            return
+        name = os.path.basename(path)
+        try:
+            ref = image_files.load(path).data
+        except (OSError, image_files.ImageFormatError) as exc:
+            self.show_result(results.file_error_result("Compare", name, exc))
+            return
+        self.compare.set_reference(ref, name)
+        self.show_result(
+            results.compare_file_result(
+                name, len(self.hex.data()), len(ref), self.compare.diff_offsets()
             )
+        )
+
+    # ---- recent files ---------------------------------------------------
+    def _recent_files(self) -> list[str]:
+        value = self.settings.value("recent") or []
+        if isinstance(value, str):  # the INI backend gives a one-item list as a str
+            value = [value]
+        return [str(p) for p in value]
+
+    def _set_recent(self, paths: list[str]) -> None:
+        self.settings.setValue("recent", paths[:MAX_RECENT])
+
+    def _add_recent(self, path: str) -> None:
+        path = os.path.abspath(path)
+        key = os.path.normcase(path)
+        rest = [p for p in self._recent_files() if os.path.normcase(os.path.abspath(p)) != key]
+        self._set_recent([path, *rest])
+
+    def _fill_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        paths = self._recent_files()
+        if not paths:
+            self.recent_menu.addAction("No recent files").setEnabled(False)
+            return
+        for i, path in enumerate(paths, 1):
+            a = self.recent_menu.addAction(
+                f"&{i} {os.path.basename(path)} — {os.path.dirname(path)}"
+            )
+            a.setData(path)
+            a.triggered.connect(self._open_recent)
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction("Clear list").triggered.connect(self._clear_recent)
+
+    def _open_recent(self) -> None:
+        action = self.sender()
+        if isinstance(action, QAction):
+            self.open_recent(str(action.data()))
+
+    def open_recent(self, path: str) -> None:
+        if not os.path.isfile(path):
+            self._set_recent([p for p in self._recent_files() if p != path])
+            self.statusBar().showMessage(f"The file is gone: {path}")
+            self.log.add(f"The recent file is gone: {path}", "warn")
+            return
+        self.load_path(path)
+
+    def _clear_recent(self) -> None:
+        self._set_recent([])
+
+    # ---- drag and drop --------------------------------------------------
+    @staticmethod
+    def _dropped_file(event: QDragEnterEvent | QDropEvent) -> str | None:
+        """The local file that the drag carries, or None if it is not exactly one file."""
+        urls = event.mimeData().urls()
+        if len(urls) != 1 or not urls[0].isLocalFile():
+            return None
+        path = urls[0].toLocalFile()
+        return path if os.path.isfile(path) else None
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if self._dropped_file(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if self._dropped_file(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        path = self._dropped_file(event)
+        if path is None:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.load_path(path)
 
     def goto_address(self) -> None:
         text, ok = dialogs.get_text(self, "Go to address", "Address (hex like 0x1F00, or decimal):")

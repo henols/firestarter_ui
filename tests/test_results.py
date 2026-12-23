@@ -15,6 +15,7 @@ from firestarter.api import (
 
 from firestarter_ui import results
 from firestarter_ui.chips import Chip
+from firestarter_ui.image_files import BINARY, IHEX, SREC, ImageFormatError, LoadedImage
 from firestarter_ui.results import ERROR, OK, WARN, Run
 
 
@@ -304,3 +305,38 @@ def test_ram_test():
     assert failed.first_range is None
     bare = results.ram_test_result(RUN, RamTestResult(passed=False, size=8192, seconds=1.0))
     assert (bare.level, bare.headline) == (ERROR, "RAM test failed")
+
+
+def test_open_file_result_in_the_chip():
+    image = LoadedImage(b"\xff" * 0x10 + b"\x01", IHEX, 0x10, 0x11)
+    r = results.open_file_result("rom.hex", image, _chip())
+    assert r.level == OK and r.title == "Open"
+    assert dict(r.facts) == {
+        "Format": "Intel HEX",
+        "Address range": "0x000010-0x000010",
+        "Bytes": "17 bytes",
+    }
+    assert results.open_file_result("rom.bin", LoadedImage(b"", BINARY, 0, 0), None).level == OK
+
+
+def test_open_file_result_outside_the_chip():
+    image = LoadedImage(b"\xff" * 0x10010, SREC, 0xFFF0, 0x10010)
+    r = results.open_file_result("rom.s28", image, _chip())
+    assert r.level == WARN and r.headline == "The file has data outside the chip"
+    assert dict(r.facts)["Outside the chip"] == "0x010000-0x01000F"
+    assert r.first_range == (0x10000, 0x1000F)
+    no_chip = results.open_file_result("rom.s28", image, None)
+    assert no_chip.level == OK
+
+
+def test_open_file_result_no_data():
+    r = results.open_file_result("rom.hex", LoadedImage(b"", IHEX, 0, 0), _chip())
+    assert r.level == WARN and r.headline == "The file has no data"
+
+
+def test_file_error_result():
+    r = results.file_error_result("Open", "rom.hex", ImageFormatError("Line 3: bad"))
+    assert r.level == ERROR and r.headline == "Could not read the file"
+    assert r.details == ["Line 3: bad"]
+    saved = results.file_error_result("Save", "x", PermissionError(13, "Permission denied"))
+    assert saved.headline == "Could not save the file" and saved.details == ["Permission denied"]
