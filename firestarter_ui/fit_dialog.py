@@ -5,6 +5,8 @@ The file on disk is never changed: the dialog gives the bytes for the buffer.
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -20,16 +22,18 @@ from PySide6.QtWidgets import (
 from firestarter_ui import dialogs, image
 from firestarter_ui.chips import format_size
 
+HEX_DIGITS = re.compile(r"[0-9a-f]+")
+
 
 def parse_hex(text: str) -> int | None:
-    """A hex number with or without ``0x``, or None when the text is not one."""
+    """A hex number with or without ``0x``, or None when the text is not one.
+
+    Only hex digits are a number: a sign ("-1") or an underscore gives None.
+    """
     t = text.strip().lower().removeprefix("0x")
-    if not t:
+    if not HEX_DIGITS.fullmatch(t):
         return None
-    try:
-        return int(t, 16)
-    except ValueError:
-        return None
+    return int(t, 16)
 
 
 class FitDialog(QDialog):
@@ -87,7 +91,7 @@ class FitDialog(QDialog):
         """The offset and the fill byte, or None when either is not valid."""
         offset = 0 if self.truncate.isChecked() else parse_hex(self.offset.text())
         fill = parse_hex(self.fill.text())
-        if offset is None or offset >= self._size or fill is None or fill > 0xFF:
+        if offset is None or not 0 <= offset < self._size or fill is None or not 0 <= fill <= 0xFF:
             return None
         return offset, fill
 

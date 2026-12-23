@@ -1089,8 +1089,11 @@ class MainWindow(QMainWindow):
         try:
             if dlg.exec() != FitDialog.Accepted:
                 return None
+            values = dlg.values()
+            if values is None:
+                return None
+            offset, fill = values
             fitted = dlg.result_data()
-            offset, fill = dlg.values() or (0, 0)
         finally:
             dlg.deleteLater()
         self.log.add(

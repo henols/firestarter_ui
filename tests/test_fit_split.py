@@ -90,7 +90,18 @@ def test_fit_dialog_offset_and_fill(app):
     assert dlg.result_data() == b"\x00\x00\x01\x02\x00\x00"
 
 
-@pytest.mark.parametrize("field,text", [("offset", "4"), ("offset", "xyz"), ("fill", "100")])
+@pytest.mark.parametrize(
+    "field,text",
+    [
+        ("offset", "4"),
+        ("offset", "xyz"),
+        ("offset", "-1"),
+        ("offset", "-0x2"),
+        ("offset", "1_0"),
+        ("fill", "100"),
+        ("fill", "-1"),
+    ],
+)
 def test_fit_dialog_refuses_bad_input(app, field, text):
     dlg = FitDialog(b"\x01", "a.bin", "27C16", 4)
     getattr(dlg, field).setText(text)
