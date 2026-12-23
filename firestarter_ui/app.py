@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -47,7 +47,7 @@ from firestarter_ui.chip_picker import ChipPicker
 from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.firmware_dialog import FirmwareDialog, install_board
 from firestarter_ui.fit_dialog import FitDialog
-from firestarter_ui.hexview import CompareView
+from firestarter_ui.hexview import CompareView, parse_hex
 from firestarter_ui.jumper_view import JumperView
 from firestarter_ui.log_panel import LogBridge, LogPanel
 from firestarter_ui.result_dialog import ResultDialog
@@ -65,7 +65,7 @@ MAX_RECENT = 8  # the files in File > Open recent
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Firestarter")
+        self.setWindowTitle("Firestarter[*]")
         self.resize(1360, 860)
         self.settings = QSettings("firestarter", "firestarter-gui")
         self.worker: worker.OperationWorker | None = None
@@ -82,6 +82,8 @@ class MainWindow(QMainWindow):
         self._started = 0.0
         self.result_dialog: ResultDialog | None = None
         self._closing = False
+        self._path: str | None = None  # the file that Save writes to
+        self._label = ""  # the name of the buffer in the binary bar
         self.db: Any = None  # the firestarter EpromDatabase, shared by the chip list and sessions
         self.chips: list[Chip] = []
         self._chip: Chip | None = None
@@ -95,8 +97,8 @@ class MainWindow(QMainWindow):
         self._label = ""  # the name of the buffer in the hex header
         self._stem = "image"  # the base name for the files made from the buffer
 
-        self._build_actions()
         self._build_ui()
+        self._build_actions()  # the Edit menu uses the hex view
         self._restore_log()
         self.setAcceptDrops(True)
         self.log.add("Loading chip database…", "info")
@@ -117,10 +119,28 @@ class MainWindow(QMainWindow):
         m.addAction(act("&Open…", self.open_file, "Ctrl+O"))
         self.recent_menu = m.addMenu("Open &recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
-        self.save_act = act("&Save as…", self.save_file, "Ctrl+S")
+        self.save_act = act("&Save", self.save_file, QKeySequence.Save)
         m.addAction(self.save_act)
+        self.save_as_act = act("Save &as…", self.save_file_as, "Ctrl+Shift+S")
+        m.addAction(self.save_as_act)
         m.addSeparator()
         m.addAction(act("&Quit", self.close, "Ctrl+Q"))
+        e = self.menuBar().addMenu("&Edit")
+        stack = self.hex.undo_stack
+        # Own actions, not createUndoAction(): those stay enabled while an operation runs.
+        self.undo_act = act("&Undo", self.hex.undo, QKeySequence.Undo)
+        e.addAction(self.undo_act)
+        self.redo_act = act("&Redo", self.hex.redo, QKeySequence.Redo)
+        e.addAction(self.redo_act)
+        stack.canUndoChanged.connect(self._undo_enabled)
+        stack.canRedoChanged.connect(self._undo_enabled)
+        e.addSeparator()
+        self.paste_act = act("&Paste", self.paste_bytes, QKeySequence.Paste)
+        e.addAction(self.paste_act)
+        self.fill_act = act("&Fill selection…", self.fill_selection, "Ctrl+E")
+        e.addAction(self.fill_act)
+        stack.cleanChanged.connect(self._clean_changed)
+        self.hex.data_edited.connect(self._edited)
         v = self.menuBar().addMenu("&View")
         v.addAction(act("Search chips…", self.open_chip_search, "Ctrl+K"))
         v.addAction(act("Go to address…", self.goto_address, "Ctrl+G"))
@@ -377,13 +397,24 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setEnabled(
             self._cancellable and self.worker is not None and not self.worker.is_cancelling()
         )
-        self.save_act.setEnabled(bool(self.hex.data()))
+        have_data = bool(self.hex.data())
+        self.hex.set_read_only(busy)  # no edits while an operation uses the buffer
+        self.save_act.setEnabled(have_data)
+        self.save_as_act.setEnabled(have_data)
+        self.paste_act.setEnabled(have_data and not busy)
+        self.fill_act.setEnabled(have_data and not busy)
+        self._undo_enabled()
         chip = self.current_chip()
         size = len(self.hex.data())
         self.fit_act.setEnabled(not busy and chip is not None and 0 < size != chip.size)
         self.split_act.setEnabled(not busy and size > 0)
         for b in self.diff_btns:
             b.setEnabled(self.compare.has_reference())
+
+    def _undo_enabled(self) -> None:
+        busy = self.busy()
+        self.undo_act.setEnabled(self.hex.undo_stack.canUndo() and not busy)
+        self.redo_act.setEnabled(self.hex.undo_stack.canRedo() and not busy)
 
     def _reference_changed(self) -> None:
         self._set_enabled()
@@ -1110,14 +1141,56 @@ class MainWindow(QMainWindow):
         self.run("RAM test", op, results.ram_test_result)
 
     # ---- binary handling ---------------------------------------------
-    def _set_buffer(self, data: bytes, label: str, stem: str | None = None) -> None:
+    def _set_buffer(
+        self, data: bytes, label: str, stem: str | None = None, path: str | None = None
+    ) -> None:
         self._label = label
         if stem is not None:
             self._stem = stem
         self.hex.set_data(data)
+        self._path = path
         self.compare.buffer_changed(label)
-        self.file_label.setText(f"{label} · {len(data):,} bytes")
+        self._show_sums()
         self._set_enabled()
+
+    def _show_sums(self) -> None:
+        data = self.hex.data()
+        sums = " · ".join(f"{name} {value}" for name, value in results.checksums(data))
+        self.file_label.setText(f"{self._label} · {len(data):,} bytes · {sums}")
+
+    def _edited(self) -> None:
+        self._show_sums()
+
+    def _clean_changed(self, clean: bool) -> None:
+        self.setWindowModified(not clean)
+
+    def paste_bytes(self) -> None:
+        """Write the clipboard text into the buffer at the selection."""
+        try:
+            self.hex.paste(QGuiApplication.clipboard().text())
+        except ValueError:
+            ascii_ = self.hex.column() == "ascii"
+            self.statusBar().showMessage("Not ASCII text" if ascii_ else "Not valid hex")
+
+    def fill_selection(self) -> None:
+        """Write a value over the selected bytes."""
+        if not self.hex.editable():
+            return
+        lo, hi = self.hex.selection()
+        text, ok = dialogs.get_text(
+            self,
+            "Fill selection",
+            f"Fill {hi - lo + 1:,} bytes with (hex bytes, e.g. FF or DE AD):",
+            "FF",
+        )
+        if not ok or not text.strip():
+            return
+        try:
+            pattern = parse_hex(text)
+        except ValueError:
+            self.statusBar().showMessage("Not valid hex")
+            return
+        self.hex.fill(pattern)
 
     def open_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1149,7 +1222,7 @@ class MainWindow(QMainWindow):
             label = f"{name} · {image_files.describe(image.fmt)}"
             if image.end > image.start:
                 label += f" · 0x{image.start:06X}–0x{image.end - 1:06X}"
-        self._set_buffer(image.data, label, stem)
+        self._set_buffer(image.data, label, stem, path)
         res = results.open_file_result(name, image, chip)
         if res.level == results.OK:
             self.log_result(res)
@@ -1223,27 +1296,41 @@ class MainWindow(QMainWindow):
         self.settings.setValue("dir", out_dir)
         self.log.add(f"Saved {len(files)} parts to {out_dir}", "ok")
 
-    def save_file(self) -> None:
+    def save_file(self) -> bool:
+        """Write the buffer to its file, or ask for one. Return False when nothing is written."""
+        if self._path is None:
+            return self.save_file_as()
+        return self._write(self._path)
+
+    def save_file_as(self) -> bool:
+        """Ask for a file and write the buffer to it. Return False when nothing is written."""
         filters = [f for f, _ in image_files.SAVE_FILTERS]
-        path, selected = QFileDialog.getSaveFileName(
-            self,
-            "Save as",
-            str(self.settings.value("dir", "")) + "/dump.bin",
-            ";;".join(filters),
-        )
+        start = self._path or str(self.settings.value("dir", "")) + "/dump.bin"
+        path, selected = QFileDialog.getSaveFileName(self, "Save as", start, ";;".join(filters))
         if not path:
-            return
+            return False
         if not os.path.splitext(os.path.basename(path))[1]:
             path += dict(image_files.SAVE_FILTERS).get(selected, ".bin")
+        return self._write(path)
+
+    def _write(self, path: str) -> bool:
         data = self.hex.data()
+        name = os.path.basename(path)
         try:
             fmt = image_files.save(path, data)
         except (OSError, image_files.ImageFormatError) as exc:
-            self.show_result(results.file_error_result("Save", os.path.basename(path), exc))
-            return
+            self.show_result(results.file_error_result("Save", name, exc))
+            return False
         self.settings.setValue("dir", os.path.dirname(path))
         self._add_recent(path)
+        self._path = path
+        self._label = name
+        self._stem = os.path.splitext(name)[0]
+        self.compare.buffer_changed(self._label)
+        self._show_sums()
+        self.hex.undo_stack.setClean()
         self.log.add(f"Saved {len(data):,} bytes to {path} as {image_files.describe(fmt)}", "ok")
+        return True
 
     def compare_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1357,11 +1444,7 @@ class MainWindow(QMainWindow):
             return
         t = text.strip()
         try:
-            needle = (
-                t[1:-1].encode()
-                if t[0] == t[-1] == '"' and len(t) > 1
-                else bytes.fromhex(t.replace("0x", "").replace(" ", ""))
-            )
+            needle = t[1:-1].encode() if t[0] == t[-1] == '"' and len(t) > 1 else parse_hex(t)
         except ValueError:
             self.statusBar().showMessage("Not valid hex")
             return
@@ -1395,6 +1478,14 @@ class MainWindow(QMainWindow):
         link. The window closes when the thread finishes (``_op_finished``, ``_probe_done``,
         ``_release_check_done``).
         """
+        if self.isWindowModified() and not self._closing:
+            answer = dialogs.ask_save(
+                self, "Unsaved changes", "The buffer has changes that are not saved. Save them?"
+            )
+            if answer == "cancel" or (answer == "save" and not self.save_file()):
+                e.ignore()
+                return
+            self.setWindowModified(False)
         if self.worker is None and self.probe_thread is None and self.release_check is None:
             self._set_debug_log(False)
             super().closeEvent(e)

@@ -117,7 +117,7 @@ def test_save_s19_round_trip(win, tmp_path, monkeypatch):
     win.load_path(_write(tmp_path / "a.bin", data))
     target = str(tmp_path / "out.s19")
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (target, ""))
-    win.save_file()
+    win.save_file_as()
     assert open(target, "rb").read().startswith(b"S0")
     win.load_path(_write(tmp_path / "b.bin", b""))
     assert win.load_path(target)
@@ -129,7 +129,7 @@ def test_save_adds_the_filter_extension(win, tmp_path, monkeypatch):
     hex_filter = image_files.SAVE_FILTERS[1][0]
     target = str(tmp_path / "out")
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (target, hex_filter))
-    win.save_file()
+    win.save_file_as()
     assert image_files.load(target + ".hex").data == b"\x01"
 
 

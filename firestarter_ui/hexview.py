@@ -10,9 +10,13 @@ from PySide6.QtGui import (
     QFontDatabase,
     QGuiApplication,
     QKeyEvent,
+    QKeySequence,
     QMouseEvent,
     QPainter,
     QPalette,
+    QPen,
+    QUndoCommand,
+    QUndoStack,
 )
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
@@ -31,12 +35,77 @@ def printable(b: int) -> str:
     return chr(b) if 0x20 <= b < 0x7F else "."
 
 
+def parse_hex(text: str) -> bytes:
+    """Bytes from hex text such as ``DE AD``, ``dead`` or ``0xDE 0xAD``. Raises ValueError."""
+    return bytes.fromhex("".join(text.replace("0x", "").replace("0X", "").split()))
+
+
+class _Replace(QUndoCommand):
+    """Replace the bytes at ``offset`` with bytes of the same length.
+
+    A command with ``open_`` set is the first hex digit of a byte. The command of the second digit
+    (``closes`` set) merges into it, so that one typed byte is one undo step.
+    """
+
+    def __init__(
+        self,
+        view: HexView,
+        offset: int,
+        old: bytes,
+        new: bytes,
+        text: str,
+        open_: bool = False,
+        closes: bool = False,
+    ) -> None:
+        super().__init__(text)
+        self._view = view
+        self._offset = offset
+        self._old = old
+        self._new = new
+        self._open = open_
+        self._closes = closes
+
+    def redo(self) -> None:
+        self._view._apply(self._offset, self._new)
+
+    def undo(self) -> None:
+        self._view._apply(self._offset, self._old)
+
+    def id(self) -> int:
+        return 1
+
+    def mergeWith(self, other: QUndoCommand) -> bool:  # noqa: N802
+        if (
+            isinstance(other, _Replace)
+            and self._open
+            and other._closes
+            and other._offset == self._offset
+        ):
+            self._new = other._new
+            self._open = False
+            self.setObsolete(self._new == self._old)
+            return True
+        return False
+
+
 class HexView(QAbstractScrollArea):
+    """The bytes of a buffer in a hex column and an ASCII column.
+
+    The view is editable unless it is read-only: type hex digits in the hex column or text in
+    the ASCII column, fill the selection, or paste. An edit replaces bytes and never changes the
+    length. ``undo_stack`` holds the edits; a clean stack means no edit since ``set_data``.
+    """
+
     cursor_changed = Signal(int, int)  # offset, selection length (-1 when no data)
+    data_edited = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._data = b""
+        self._data = bytearray()
+        self.undo_stack = QUndoStack(self)
+        self._read_only = False
+        self._column = "hex"  # the column that typing and paste use: "hex" or "ascii"
+        self._nibble = False  # True after the first hex digit of the byte at the cursor
         self._other: bytes | None = None
         self._min_rows = 0  # scroll at least this many rows (keeps two views in step)
         self._base = 0
@@ -49,16 +118,18 @@ class HexView(QAbstractScrollArea):
 
     # ---- data ---------------------------------------------------------
     def set_data(self, data: bytes, base_address: int = 0) -> None:
-        self._data = bytes(data)
+        self._data = bytearray(data)
         self._base = base_address
         self._anchor = self._cursor = 0
+        self._nibble = False
+        self.undo_stack.clear()
         self._update_scrollbar()
         self.verticalScrollBar().setValue(0)
         self.viewport().update()
         self._emit()
 
     def data(self) -> bytes:
-        return self._data
+        return bytes(self._data)
 
     def set_compare(self, other: bytes | None) -> None:
         self._other = other
@@ -83,7 +154,104 @@ class HexView(QAbstractScrollArea):
 
     def selected_bytes(self) -> bytes:
         lo, hi = self.selection()
-        return self._data[lo : hi + 1]
+        return bytes(self._data[lo : hi + 1])
+
+    # ---- editing ------------------------------------------------------
+    def set_read_only(self, read_only: bool) -> None:
+        if read_only == self._read_only:
+            return
+        self._read_only = read_only
+        self._nibble = False
+        self.viewport().update()
+
+    def is_read_only(self) -> bool:
+        return self._read_only
+
+    def undo(self) -> None:
+        """Undo the last edit, unless the view is read-only."""
+        if not self._read_only:
+            self.undo_stack.undo()
+
+    def redo(self) -> None:
+        """Redo the last undone edit, unless the view is read-only."""
+        if not self._read_only:
+            self.undo_stack.redo()
+
+    def editable(self) -> bool:
+        return not self._read_only and bool(self._data)
+
+    def column(self) -> str:
+        return self._column
+
+    def set_column(self, column: str) -> None:
+        """Select the column that typing and paste use: ``"hex"`` or ``"ascii"``."""
+        if column not in ("hex", "ascii"):
+            raise ValueError(column)
+        self._column = column
+        self._nibble = False
+        self.viewport().update()
+
+    def fill(self, pattern: bytes) -> bool:
+        """Write ``pattern`` over the selection, repeated as necessary. One undo step."""
+        if not self.editable() or not pattern:
+            return False
+        lo, hi = self.selection()
+        n = hi - lo + 1
+        new = (pattern * (n // len(pattern) + 1))[:n]
+        self._replace(lo, new, "Fill")
+        return True
+
+    def paste(self, text: str) -> bool:
+        """Write ``text`` from the start of the selection. One undo step.
+
+        The hex column reads ``text`` as hex digits, the ASCII column as ASCII text. A selection
+        of more than one byte limits the length; the end of the buffer always does. Raises
+        ValueError, with no change, when the text is not hex (or not ASCII).
+        """
+        if not self.editable():
+            return False
+        new = parse_hex(text) if self._column == "hex" else text.encode("ascii")
+        if not new:
+            return False
+        lo, hi = self.selection()
+        limit = hi - lo + 1 if hi > lo else len(self._data) - lo
+        self._replace(lo, new[:limit], "Paste")
+        return True
+
+    def _replace(
+        self, offset: int, new: bytes, text: str, open_: bool = False, closes: bool = False
+    ) -> None:
+        old = bytes(self._data[offset : offset + len(new)])
+        if new != old or open_ or closes:
+            self.undo_stack.push(_Replace(self, offset, old, new, text, open_, closes))
+        else:
+            self.select_range(offset, offset + len(new) - 1)
+
+    def _apply(self, offset: int, chunk: bytes) -> None:
+        self._data[offset : offset + len(chunk)] = chunk
+        self._nibble = False
+        self.data_edited.emit()
+        self.select_range(offset, offset + len(chunk) - 1)
+
+    def _type_hex(self, digit: int) -> None:
+        off = self._cursor
+        old = self._data[off]
+        if self._nibble:
+            self._replace(off, bytes([(old & 0xF0) | digit]), "Type", closes=True)
+            self._advance(off)
+        else:
+            self._replace(off, bytes([(digit << 4) | (old & 0x0F)]), "Type", open_=True)
+            self._nibble = True
+            self.viewport().update()
+
+    def _type_char(self, ch: int) -> None:
+        off = self._cursor
+        self._replace(off, bytes([ch]), "Type")
+        self._advance(off)
+
+    def _advance(self, off: int) -> None:
+        nxt = min(off + 1, len(self._data) - 1)
+        self.select_range(nxt, nxt)
 
     # ---- navigation ---------------------------------------------------
     def goto(self, offset: int) -> None:
@@ -91,6 +259,7 @@ class HexView(QAbstractScrollArea):
             return
         offset = max(0, min(offset, len(self._data) - 1))
         self._anchor = self._cursor = offset
+        self._nibble = False
         self._ensure_visible(offset)
         self.viewport().update()
         self._emit()
@@ -108,6 +277,7 @@ class HexView(QAbstractScrollArea):
     def set_selection(self, anchor: int, cursor: int) -> None:
         """Set the selection, clamped to this view's data. Does not scroll."""
         last = max(len(self._data) - 1, 0)
+        self._nibble = False
         self._anchor = max(0, min(anchor, last))
         self._cursor = max(0, min(cursor, last))
         self.viewport().update()
@@ -192,6 +362,10 @@ class HexView(QAbstractScrollArea):
         elif row >= top + page:
             bar.setValue(row - page // 2)
 
+    def _column_at(self, x: int) -> str:
+        x += self.horizontalScrollBar().value()
+        return "ascii" if x >= self._ascii_x - self._cw else "hex"
+
     def _hit(self, x: int, y: int) -> int | None:
         row = self.verticalScrollBar().value() + (y - self._header_h) // self._rh
         x += self.horizontalScrollBar().value()
@@ -213,6 +387,8 @@ class HexView(QAbstractScrollArea):
         off = self._hit(int(e.position().x()), int(e.position().y()))
         if off is None:
             return
+        self._column = self._column_at(int(e.position().x()))
+        self._nibble = False
         self._cursor = off
         if not (e.modifiers() & Qt.ShiftModifier):
             self._anchor = off
@@ -228,10 +404,27 @@ class HexView(QAbstractScrollArea):
                 self.viewport().update()
                 self._emit()
 
+    def focusInEvent(self, e) -> None:  # noqa: N802
+        super().focusInEvent(e)
+        self.viewport().update()
+
+    def focusOutEvent(self, e) -> None:  # noqa: N802
+        super().focusOutEvent(e)
+        self._nibble = False
+        self.viewport().update()
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: N802
+        if self.editable():
+            return False  # Tab selects the column; keyPressEvent gets it
+        return super().focusNextPrevChild(next)
+
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
-        if e.matches(e.StandardKey.Copy):
+        if e.matches(QKeySequence.StandardKey.Copy):
             self.copy_selection(ascii_=bool(e.modifiers() & Qt.ShiftModifier))
             return
+        if self.editable() and self._edit_key(e):
+            return
+        self._nibble = False
         moves = {
             Qt.Key_Left: -1,
             Qt.Key_Right: 1,
@@ -254,6 +447,26 @@ class HexView(QAbstractScrollArea):
             self.goto(len(self._data) - 1)
         else:
             super().keyPressEvent(e)
+
+    def _edit_key(self, e: QKeyEvent) -> bool:
+        """Apply a typed key to the buffer. Return False when the key is not an edit key."""
+        if e.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            return False
+        if e.key() in (Qt.Key_Tab, Qt.Key_Backtab):
+            self.set_column("ascii" if self._column == "hex" else "hex")
+            return True
+        text = e.text()
+        if len(text) != 1:
+            return False
+        if self._column == "hex":
+            if text not in "0123456789abcdefABCDEF":
+                return False
+            self._type_hex(int(text, 16))
+        else:
+            if not 0x20 <= ord(text) < 0x7F:
+                return False
+            self._type_char(ord(text))
+        return True
 
     def copy_selection(self, ascii_: bool = False) -> None:
         chunk = self.selected_bytes()
@@ -325,6 +538,16 @@ class HexView(QAbstractScrollArea):
                 if lo <= off <= hi:
                     p.fillRect(QRect(hx - 2, y, self._cw * 2 + 4, self._rh), sel_bg)
                     p.fillRect(QRect(ax, y, self._cw, self._rh), sel_bg)
+                if off == self._cursor and self.editable() and self.hasFocus():
+                    if self._column == "ascii":
+                        box = QRect(ax, y, self._cw, self._rh)
+                    elif self._nibble:
+                        box = QRect(hx + self._cw, y, self._cw, self._rh)
+                    else:
+                        box = QRect(hx - 2, y, self._cw * 2 + 4, self._rh)
+                    p.setPen(QPen(text, 1))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRect(box.adjusted(0, 0, -1, -1))
                 p.setPen(dim if b in (0x00, 0xFF) else text)
                 p.drawText(hx, y + ascent, f"{b:02X}")
                 p.setPen(text if 0x20 <= b < 0x7F else dim)
@@ -341,9 +564,9 @@ class HexView(QAbstractScrollArea):
 class CompareView(QWidget):
     """The buffer and an optional compare file, side by side.
 
-    ``left`` holds the buffer. With a reference set, ``right`` shows the reference, both views
-    mark the bytes that differ, and scrolling and the selection stay in step. Without a
-    reference, only ``left`` shows.
+    ``left`` holds the buffer and is editable. With a reference set, ``right`` shows the
+    reference (read-only), both views mark the bytes that differ, and scrolling and the selection
+    stay in step. Without a reference, only ``left`` shows.
     """
 
     cursor_changed = Signal(int, int)  # offset, selection length (-1 when no data)
@@ -356,6 +579,7 @@ class CompareView(QWidget):
         self.left.setObjectName("hex")
         self.right = HexView()
         self.right.setObjectName("hex")
+        self.right.set_read_only(True)
         self._ref: bytes | None = None
         self._ref_label = ""
         self._diffs: list[int] = []
@@ -403,6 +627,7 @@ class CompareView(QWidget):
             a.horizontalScrollBar().valueChanged.connect(b.horizontalScrollBar().setValue)
         self.left.cursor_changed.connect(lambda o, n: self._moved(self.left, self.right, o, n))
         self.right.cursor_changed.connect(lambda o, n: self._moved(self.right, self.left, o, n))
+        self.left.data_edited.connect(self._compare)
 
     # ---- reference ----------------------------------------------------
     def has_reference(self) -> bool:
@@ -444,6 +669,10 @@ class CompareView(QWidget):
             self.left_header.setText("Buffer")
         self._pos = self.left.cursor()[1]
         self._fresh = True  # the next jump may land on the byte at the cursor itself
+        self._compare()
+
+    def _compare(self) -> None:
+        """Mark the differences and count them. An edit in the buffer calls this too."""
         if self._ref is None:
             self._diffs = []
             self.left.set_min_rows(0)
