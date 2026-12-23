@@ -275,3 +275,16 @@ def test_firmware_results_that_install_nothing():
     assert declined.level == WARN and declined.headline == "Nothing installed"
     failed = results.firmware_result(FW_RUN, _update("failed", message="avrdude failed"))
     assert failed.level == ERROR and failed.details == ["avrdude failed"]
+
+
+def test_voltage_result_names_the_rail_and_the_last_reading():
+    from firestarter.api import VoltageSample
+
+    r = results.voltage_result(
+        Run("Adjust voltage", None, "x"), "VPE", VoltageSample("VPE", 24800, 5020)
+    )
+    assert r.level == results.OK
+    assert r.headline == "VPE reading stopped"
+    assert dict(r.facts) == {"Rail": "VPE", "Last reading": "24.8 V", "VCC": "5.02 V"}
+    none = results.voltage_result(Run("Adjust voltage", None, "x"), "VPP", None)
+    assert dict(none.facts) == {"Rail": "VPP"}

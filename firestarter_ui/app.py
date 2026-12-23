@@ -47,6 +47,7 @@ from firestarter_ui.hexview import CompareView
 from firestarter_ui.jumper_view import JumperView
 from firestarter_ui.log_panel import LogBridge, LogPanel
 from firestarter_ui.result_dialog import ResultDialog
+from firestarter_ui.voltage_dialog import VoltageBridge, VoltageDialog
 
 NO_PROGRAMMER_HINT = "Connect a programmer to USB and click ⟳."
 NO_CHIP_HINT = "Click Search chips to find and select the chip in your socket."
@@ -69,6 +70,13 @@ class MainWindow(QMainWindow):
         self._op_ok = False
         self.board_dialog: BoardSettingsDialog | None = None
         self.firmware_dialog: FirmwareDialog | None = None
+        self.voltage_dialog: VoltageDialog | None = None
+        self._voltage_bridge = VoltageBridge(self)
+        self._voltage_bridge.sample.connect(self._voltage_sample)
+        self._voltage_reading: str | None = None  # the rail being read
+        self._voltage_next: str | None = None  # the rail to read when the current reading ends
+        self._voltage_last: Any = None  # the last VoltageSample of the reading
+        self._rail_target: Any = None  # api.rail_target of the selected chip
         self.releases: list[Any] | None = None  # the firmware releases, newest first
         self.release_check: firmware_check.ReleaseCheck | None = None
         self._cancellable = True  # the running operation stops on Cancel
@@ -123,6 +131,7 @@ class MainWindow(QMainWindow):
         t.addAction(self.info_act)
         self.board_act = act("Board settings…", self.open_board_settings)
         t.addAction(self.board_act)
+        t.addAction(act("Adjust voltage…", self.open_voltage))
         self.fw_act = act("Firmware…", self.open_firmware)
         t.addAction(self.fw_act)
         t.addAction(act("Compare with file…", self.compare_file))
@@ -160,6 +169,9 @@ class MainWindow(QMainWindow):
         )
         self.board_btn.clicked.connect(self.open_board_settings)
         self.prog_card.head.addWidget(self.board_btn, 0, Qt.AlignVCenter)
+        self.voltage_btn = QPushButton("Voltage…")
+        self.voltage_btn.clicked.connect(self.open_voltage)
+        self.prog_card.head.addWidget(self.voltage_btn, 0, Qt.AlignVCenter)
         self.fw_btn = QPushButton("Firmware…")
         self.fw_btn.setToolTip("Install or update the firmware of the board")
         self.fw_btn.clicked.connect(self.open_firmware)
@@ -286,6 +298,7 @@ class MainWindow(QMainWindow):
 
     def set_chip(self, chip: Chip | None) -> None:
         self._chip = chip
+        self._rail_target = self._find_rail_target(chip)
         self.card.show_chip(chip)
         self._show_jumpers()
         if chip is not None:
@@ -320,6 +333,15 @@ class MainWindow(QMainWindow):
         board = self._board_ready()
         self.board_btn.setEnabled(board)
         self.board_act.setEnabled(board)
+        no_vpp = have_chip and self._rail_target is None
+        self.voltage_btn.setEnabled(board and not no_vpp)
+        self.voltage_btn.setToolTip(
+            "The selected chip needs no programming voltage"
+            if no_vpp
+            else "Read the VPP or VPE rail while you turn the potentiometer"
+        )
+        if self.voltage_dialog is not None:
+            self.voltage_dialog.set_ready(board, self._voltage_not_ready())
         firmware = p is not None and not busy and not probing
         self.fw_btn.setEnabled(firmware)
         self.fw_act.setEnabled(firmware)
@@ -682,7 +704,10 @@ class MainWindow(QMainWindow):
             self.result_dialog.deleteLater()
         self.result_dialog = ResultDialog(
             result,
-            self.board_dialog or self.firmware_dialog or self,  # over an open tool dialog
+            self.board_dialog
+            or self.firmware_dialog
+            or self.voltage_dialog
+            or self,  # over an open tool dialog
             on_goto=self.show_range,
             on_select=self.set_chip,
         )
@@ -949,6 +974,87 @@ class MainWindow(QMainWindow):
         if self.board_dialog is not None:
             self.board_dialog.load(config)
         return self._problems_only(results.calibration_result(run, change))
+
+    # ---- adjust voltage ------------------------------------------------
+    def _find_rail_target(self, chip: Chip | None) -> Any:
+        """``api.rail_target`` of ``chip``: None without a chip or when it needs no VPP."""
+        if chip is None:
+            return None
+        from firestarter import api
+
+        try:
+            return api.rail_target(chip.cli_name, db=self.db)
+        except api.ChipNotFoundError:
+            return None
+
+    def _voltage_not_ready(self) -> str:
+        """Why a reading cannot start now ("" when it can)."""
+        p = self.current_programmer()
+        if p is None or not p.is_programmer:
+            return "No programmer with Firestarter firmware."
+        if self.busy() or self.probing():
+            return "The programmer is busy."
+        return ""
+
+    def open_voltage(self) -> None:
+        if self.voltage_dialog is not None:
+            self.voltage_dialog.raise_()
+            return
+        chip = self.current_chip()
+        d = VoltageDialog(chip.part if chip else None, self._rail_target, self)
+        d.start_requested.connect(self._voltage_start)
+        d.stop_requested.connect(self._voltage_stop)
+        d.rail_changed.connect(self._voltage_rail)
+        d.finished.connect(self._voltage_closed)
+        self.voltage_dialog = d
+        self._set_enabled()
+        d.open()
+
+    def _voltage_start(self, rail: str) -> None:
+        bridge = self._voltage_bridge
+
+        def op(session: Any, _progress: Any, _notice: Any, cancel: Any) -> Any:
+            return session.read_voltage(rail, bridge.sample.emit, cancel=cancel)
+
+        def build(run: results.Run, _value: Any) -> results.Result | None:
+            return self._problems_only(results.voltage_result(run, rail, self._voltage_last))
+
+        self._voltage_last = None
+        if self.run("Adjust voltage", op, build, with_chip=False, on_done=self._voltage_done):
+            self._voltage_reading = rail
+            if self.voltage_dialog is not None:
+                self.voltage_dialog.set_reading(True)
+
+    def _voltage_stop(self) -> None:
+        if self._voltage_reading is not None and self.worker is not None:
+            self.worker.cancel()  # read_voltage turns the rail off and returns
+            self._set_enabled()
+
+    def _voltage_rail(self, rail: str) -> None:
+        """Another rail was chosen: a running reading stops and starts on the new rail."""
+        if self._voltage_reading is not None and self._voltage_reading != rail:
+            self._voltage_next = rail
+            self._voltage_stop()
+
+    def _voltage_sample(self, sample: Any) -> None:
+        self._voltage_last = sample
+        if self.voltage_dialog is not None:
+            self.voltage_dialog.show_sample(sample)
+
+    def _voltage_done(self, _ok: bool) -> None:
+        self._voltage_reading = None
+        if self.voltage_dialog is not None:
+            self.voltage_dialog.set_reading(False)
+        rail, self._voltage_next = self._voltage_next, None
+        if rail is not None and self.voltage_dialog is not None:
+            self._voltage_start(rail)
+
+    def _voltage_closed(self) -> None:
+        self._voltage_next = None
+        self._voltage_stop()
+        d, self.voltage_dialog = self.voltage_dialog, None
+        if d is not None:
+            d.deleteLater()
 
     def _reprobe(self) -> None:
         p = self.current_programmer()

@@ -315,6 +315,17 @@ def calibration_result(run: Run, change: Any) -> Result:
     return _finish(run, OK, headline, facts)
 
 
+def voltage_result(run: Run, rail: str, last: Any) -> Result:
+    """A ``read_voltage`` that ended: the rail and its last ``VoltageSample`` (None: no sample)."""
+    facts = [("Rail", rail)]
+    if last is not None:
+        facts += [
+            ("Last reading", f"{last.mv / 1000:.1f} V"),
+            ("VCC", f"{last.vcc_mv / 1000:.2f} V"),
+        ]
+    return _finish(run, OK, f"{rail} reading stopped", facts)
+
+
 # ---- firmware --------------------------------------------------------------------
 
 
