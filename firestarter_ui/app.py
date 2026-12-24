@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
         self._voltage_next: str | None = None  # the rail to read when the current reading ends
         self._voltage_last: Any = None  # the last VoltageSample of the reading
         self._rail_target: Any = None  # api.rail_target of the selected chip
+        self._operations: Any = None  # api.chip_operations of the selected chip
         self.releases: list[Any] | None = None  # the firmware releases, newest first
         self.release_check: firmware_check.ReleaseCheck | None = None
         self._cancellable = True  # the running operation stops on Cancel
@@ -370,6 +371,7 @@ class MainWindow(QMainWindow):
             self._set_write_options(write_options.DEFAULT)
         self._chip = chip
         self._rail_target = self._find_rail_target(chip)
+        self._operations = self._find_operations(chip)
         self.card.show_chip(chip)
         self._show_jumpers()
         if chip is not None:
@@ -405,12 +407,17 @@ class MainWindow(QMainWindow):
         have_chip = chip is not None
         p = self.current_programmer()
         loader = p is not None and p.is_loader  # no firmware runs: firmware install only
+        support = self._operation_support()
         for key, b in self.btns.items():
             if key == "ram_test":
                 need = chip is not None and chip.is_ram
+            elif key in support:
+                need = support[key].supported
             else:
-                need = key in ("read", "id", "blank", "erase") or bool(self.hex.data())
+                need = key == "read" or bool(self.hex.data())
             b.setEnabled(have_chip and not loader and not busy and not probing and need)
+        for key in ("erase", "blank", "id"):
+            self.btns[key].setToolTip(support[key].reason if key in support else "")
         self.refresh_btn.setEnabled(not busy and not probing)
         self.info_btn.setEnabled(have_chip)
         self.force.setEnabled(not busy)
@@ -1082,6 +1089,24 @@ class MainWindow(QMainWindow):
             return api.rail_target(chip.cli_name, db=self.db)
         except api.ChipNotFoundError:
             return None
+
+    def _find_operations(self, chip: Chip | None) -> Any:
+        """``api.chip_operations`` of ``chip``: None without a chip."""
+        if chip is None:
+            return None
+        from firestarter import api
+
+        try:
+            return api.chip_operations(chip.cli_name, db=self.db)
+        except api.ChipNotFoundError:
+            return None
+
+    def _operation_support(self) -> dict[str, Any]:
+        """The ``OperationSupport`` of the Erase, Blank check and Chip ID buttons."""
+        ops = self._operations
+        if ops is None:
+            return {}
+        return {"erase": ops.erase, "blank": ops.blank_check, "id": ops.chip_id}
 
     def _voltage_not_ready(self) -> str:
         """Why a reading cannot start now ("" when it can)."""

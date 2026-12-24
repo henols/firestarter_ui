@@ -633,6 +633,42 @@ def test_chip_operations_wait_for_the_probe(app, monkeypatch):
     win.close()
 
 
+def test_only_the_operations_of_the_chip_are_enabled(app):
+    from firestarter_ui.app import MainWindow
+
+    win = MainWindow()
+    win._load_chips()
+
+    def state(key):
+        b = win.btns[key]
+        return b.isEnabled(), b.toolTip()
+
+    win.set_chip(_chip(win, "W27C512"))  # electrically erasable, with a chip ID
+    assert state("erase") == (True, "") and state("blank") == (True, "")
+    assert state("id") == (True, "") and win.btns["read"].isEnabled()
+
+    win.set_chip(_chip(win, "27C256"))  # UV-EPROM
+    assert state("erase") == (False, "A UV-EPROM is erased with UV light.")
+    assert state("blank") == (True, "") and state("id") == (True, "")
+
+    win.set_chip(_chip(win, "AT28C256"))  # no chip ID in the database
+    assert state("erase") == (True, "") and state("blank") == (True, "")
+    assert state("id") == (False, "The database has no chip ID for this chip.")
+
+    win.set_chip(_chip(win, "AM28C16A"))  # 2816 pin map: no erase command
+    assert not win.btns["erase"].isEnabled() and "no erase command" in state("erase")[1]
+    assert state("blank") == (True, "")
+
+    win.set_chip(_chip(win, "61256"))  # SRAM
+    assert state("erase") == (False, "An SRAM or FRAM has no erase.")
+    assert state("blank") == (False, "An SRAM or FRAM has no blank state.")
+    assert win.btns["read"].isEnabled() and win.btns["ram_test"].isEnabled()
+
+    win.set_chip(None)
+    assert state("erase") == (False, "") and state("blank") == (False, "")
+    win.close()
+
+
 # ---- chip operations through firestarter.api (a FakeSession, see conftest) ----
 
 
