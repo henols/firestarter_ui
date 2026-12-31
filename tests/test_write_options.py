@@ -9,7 +9,7 @@ from firestarter_ui.chips import Chip, load_chips
 from firestarter_ui.write_options import DEFAULT, WriteOptions
 
 
-def _chip(protocol=0x07, can_erase=False, pulse_us=0, part="27C256"):
+def _chip(protocol=0x07, pulse_us=0, part="27C256"):
     return Chip(
         part=part,
         aliases=part,
@@ -22,7 +22,6 @@ def _chip(protocol=0x07, can_erase=False, pulse_us=0, part="27C256"):
         pinout="DIP28_27256",
         protocol=protocol,
         cli_name=part,
-        can_erase=can_erase,
         pulse_us=pulse_us,
     )
 
@@ -47,11 +46,11 @@ ALL = WriteOptions(
     ],
 )
 def test_applicable_follows_the_protocol(protocol, can_erase, expected):
-    assert wo.applicable(_chip(protocol, can_erase)) == expected
+    assert wo.applicable(_chip(protocol), can_erase=can_erase) == expected
 
 
 def test_skip_erase_needs_an_erasable_chip():
-    assert wo.SKIP_ERASE not in wo.applicable(_chip(0x10, can_erase=False))
+    assert wo.SKIP_ERASE not in wo.applicable(_chip(0x10), can_erase=False)
 
 
 def test_default_pulse_is_the_chip_pulse_or_the_row_fallback():
@@ -63,11 +62,11 @@ def test_default_pulse_is_the_chip_pulse_or_the_row_fallback():
 
 
 def test_for_chip_resets_only_the_options_that_do_not_apply():
-    assert wo.for_chip(ALL, _chip(0x0D, can_erase=True)) == WriteOptions(
+    assert wo.for_chip(ALL, _chip(0x0D), can_erase=True) == WriteOptions(
         verify=False, skip_sdp_unlock=True
     )
-    assert wo.for_chip(ALL, _chip(0x07, can_erase=True)) == replace(ALL, skip_sdp_unlock=False)
-    assert wo.for_chip(ALL, _chip(0x28)) == WriteOptions(verify=False)
+    assert wo.for_chip(ALL, _chip(0x07), can_erase=True) == replace(ALL, skip_sdp_unlock=False)
+    assert wo.for_chip(ALL, _chip(0x28), can_erase=False) == WriteOptions(verify=False)
 
 
 def test_default_kwargs_are_the_plain_verified_full_write():
@@ -99,9 +98,7 @@ def test_summary_names_only_the_changed_options():
     ]
 
 
-def test_load_chips_sets_can_erase_and_pulse_from_the_database():
+def test_load_chips_sets_the_pulse_from_the_database():
     chips = {c.cli_name: c for c in load_chips()}
-    assert chips["AM28F010"].can_erase is True
-    assert chips["27128"].can_erase is False
     assert chips["SST27SF256"].pulse_us == 50
     assert all(c.pulse_us >= 0 for c in chips.values())
