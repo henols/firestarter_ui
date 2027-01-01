@@ -20,14 +20,25 @@ from firestarter_ui.write_options import WriteOptions
 
 
 class WriteOptionsDialog(QDialog):
-    """Edit ``options`` for ``chip``. ``options()`` gives the result after OK."""
+    """Edit ``options`` for ``chip``. ``options()`` gives the result after OK.
 
-    def __init__(self, chip: Chip, options: WriteOptions, parent: QWidget | None = None) -> None:
+    ``can_erase`` is the erase support of ``api.chip_operations`` for the chip.
+    """
+
+    def __init__(
+        self,
+        chip: Chip,
+        options: WriteOptions,
+        parent: QWidget | None = None,
+        *,
+        can_erase: bool,
+    ) -> None:
         super().__init__(parent)
         dialogs.no_min_max(self)
         self.setWindowTitle(f"Write options — {chip.part}")
         self._chip = chip
-        names = wo.applicable(chip)
+        self._can_erase = can_erase
+        names = wo.applicable(chip, can_erase=can_erase)
         lay = QVBoxLayout(self)
 
         self.verify = QCheckBox("Verify after write")
@@ -86,7 +97,7 @@ class WriteOptionsDialog(QDialog):
         self.reset_btn.clicked.connect(self.reset)
         lay.addWidget(buttons)
 
-        self._load(wo.for_chip(options, chip))
+        self._load(wo.for_chip(options, chip, can_erase=can_erase))
 
     def reset(self) -> None:
         """Show the default options."""
@@ -112,4 +123,5 @@ class WriteOptionsDialog(QDialog):
                 vpe_as_vpp=self.vpe_as_vpp.isChecked(),
             ),
             self._chip,
+            can_erase=self._can_erase,
         )

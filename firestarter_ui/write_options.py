@@ -43,10 +43,13 @@ class WriteOptions:
 DEFAULT = WriteOptions()
 
 
-def applicable(chip: Chip) -> frozenset[str]:
-    """The options that change the write of ``chip``."""
+def applicable(chip: Chip, *, can_erase: bool) -> frozenset[str]:
+    """The options that change the write of ``chip``.
+
+    ``can_erase`` is the erase support of ``api.chip_operations`` for the chip.
+    """
     names = {VERIFY}
-    if chip.can_erase and chip.protocol in _ERASE_BEFORE_WRITE:
+    if can_erase and chip.protocol in _ERASE_BEFORE_WRITE:
         names.add(SKIP_ERASE)
     if chip.protocol == SDP_PROTOCOL_ID:
         names.add(SKIP_SDP_UNLOCK)
@@ -65,9 +68,9 @@ def default_pulse_us(chip: Chip) -> int | None:
     return row[2] if row else None
 
 
-def for_chip(options: WriteOptions, chip: Chip) -> WriteOptions:
+def for_chip(options: WriteOptions, chip: Chip, *, can_erase: bool) -> WriteOptions:
     """``options`` with each option that does not apply to ``chip`` set back to its default."""
-    names = applicable(chip)
+    names = applicable(chip, can_erase=can_erase)
     return replace(
         options,
         **{

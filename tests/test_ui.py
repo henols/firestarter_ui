@@ -651,13 +651,15 @@ def test_only_the_operations_of_the_chip_are_enabled(app):
     assert state("erase") == (False, "A UV-EPROM is erased with UV light.")
     assert state("blank") == (True, "") and state("id") == (True, "")
 
-    win.set_chip(_chip(win, "AT28C256"))  # no chip ID in the database
+    win.set_chip(_chip(win, "AT28C16"))  # /OE Chip Erase, no chip ID in the database
     assert state("erase") == (True, "") and state("blank") == (True, "")
     assert state("id") == (False, "The database has no chip ID for this chip.")
 
-    win.set_chip(_chip(win, "AM28C16A"))  # 2816 pin map: no erase command
-    assert not win.btns["erase"].isEnabled() and "no erase command" in state("erase")[1]
-    assert state("blank") == (True, "")
+    for chip in ("AT28C256", "AM28C16A"):  # 28C EEPROMs without the /OE Chip Erase
+        win.set_chip(_chip(win, chip))
+        assert not win.btns["erase"].isEnabled()
+        assert "no chip erase that the programmer can use" in state("erase")[1]
+        assert state("blank") == (True, "")
 
     win.set_chip(_chip(win, "61256"))  # SRAM
     assert state("erase") == (False, "An SRAM or FRAM has no erase.")
@@ -873,12 +875,12 @@ def test_write_options_dialog_shows_only_the_options_of_the_chip(app):
     from firestarter_ui.write_options_dialog import WriteOptionsDialog
 
     chips = {c.cli_name: c for c in load_chips()}
-    eeprom = WriteOptionsDialog(chips["AT28C256"], DEFAULT)
+    eeprom = WriteOptionsDialog(chips["AT28C256"], DEFAULT, can_erase=False)
     assert not eeprom.skip_sdp_unlock.isHidden()
     assert eeprom.skip_erase.isHidden() and eeprom.pulse_row.isHidden()
     assert eeprom.vpe_as_vpp.isHidden() and not eeprom.verify.isHidden()
 
-    eprom = WriteOptionsDialog(chips["W27C512"], WriteOptions(skip_sdp_unlock=True))
+    eprom = WriteOptionsDialog(chips["W27C512"], WriteOptions(skip_sdp_unlock=True), can_erase=True)
     assert eprom.skip_sdp_unlock.isHidden() and not eprom.vpe_as_vpp.isHidden()
     assert eprom.verify.isChecked() and not eprom.pulse_us.isEnabled()
     eprom.pulse.setChecked(True)

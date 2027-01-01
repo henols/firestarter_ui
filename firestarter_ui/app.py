@@ -382,7 +382,7 @@ class MainWindow(QMainWindow):
         chip = self.current_chip()
         if chip is None:
             return
-        dlg = WriteOptionsDialog(chip, self._write_options, self)
+        dlg = WriteOptionsDialog(chip, self._write_options, self, can_erase=self._can_erase())
         if dlg.exec() == QDialog.Accepted:
             self._set_write_options(dlg.options())
         dlg.deleteLater()
@@ -1101,6 +1101,11 @@ class MainWindow(QMainWindow):
         except api.ChipNotFoundError:
             return None
 
+    def _can_erase(self) -> bool:
+        """True when ``api.chip_operations`` says the selected chip can be erased."""
+        ops = self._operations
+        return bool(ops is not None and ops.erase.supported)
+
     def _operation_support(self) -> dict[str, Any]:
         """The ``OperationSupport`` of the Erase, Blank check and Chip ID buttons."""
         ops = self._operations
@@ -1273,7 +1278,7 @@ class MainWindow(QMainWindow):
             return
         address, _ = rng  # the file length gives the size
         start = address or 0
-        options = write_options.for_chip(self._write_options, chip)
+        options = write_options.for_chip(self._write_options, chip, can_erase=self._can_erase())
         words = write_options.summary(options)
         text = f"Write {len(data):,} bytes to {chip.part}?\nThe chip contents will be overwritten."
         if start:
